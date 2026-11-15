@@ -1,0 +1,24 @@
+{
+  "name": "xianyu-stakeout",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "闲鱼盯梢：多引擎闲鱼关键词监控（Patchright 反检测 + mtop API 拦截三级提取 + 四级漏斗），命中即桌面通知，附静态监控看板",
+  "bin": {
+    "xianyu-stakeout": "bin/cli.js"
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "setup": "node bin/cli.js setup",
+    "start": "node src/core/monitor.js",
+    "watch": "node bin/cli.js watch",
+    "report": "node bin/cli.js report",
+    "smoke": "node bin/cli.js smoke"
+  },
+  "dependencies": {
+    "patchright": "^1.64.3"
+  },
+  "license": "MIT"
+}

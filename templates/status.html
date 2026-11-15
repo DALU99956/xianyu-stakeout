@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>闲鱼盯梢 · 监控看板</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif; }
+  ::-webkit-scrollbar { width: 10px; }
+  ::-webkit-scrollbar-track { background: #0b0f14; }
+  ::-webkit-scrollbar-thumb { background: #1f2937; border-radius: 5px; }
+  ::-webkit-scrollbar-thumb:hover { background: #374151; }
+  .glow-personal { box-shadow: 0 0 0 1px rgba(16,185,129,.35), 0 0 24px rgba(16,185,129,.08); }
+  .line-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+</style>
+</head>
+<body class="bg-[#0b0f14] text-slate-200 min-h-screen">
+
+<!-- 顶栏 -->
+<header class="border-b border-slate-800/80 bg-[#0d1219]/90 sticky top-0 backdrop-blur z-10">
+  <div class="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-lg">🛰️</div>
+      <div>
+        <h1 class="text-lg font-bold text-slate-100 leading-tight">闲鱼盯梢 · 监控看板</h1>
+        <p class="text-xs text-slate-500">xianyu-stakeout · 引擎 <span id="meta-engine" class="text-slate-400"></span></p>
+      </div>
+    </div>
+    <div class="text-right">
+      <p class="text-xs text-slate-500">数据更新于</p>
+      <p id="meta-time" class="text-sm text-slate-300 font-mono"></p>
+    </div>
+  </div>
+</header>
+
+<main class="max-w-7xl mx-auto px-6 py-6 space-y-8">
+
+  <!-- 统计卡 -->
+  <section id="stats" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3"></section>
+
+  <!-- 任务概览 -->
+  <section>
+    <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-3">监控任务</h2>
+    <div id="tasks" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+  </section>
+
+  <!-- 本轮命中 -->
+  <section>
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider">本轮扫描 · 新品明细</h2>
+      <span id="round-badge" class="text-xs px-2 py-0.5 rounded-full"></span>
+    </div>
+    <div id="round-items" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3"></div>
+    <p id="round-empty" class="hidden text-sm text-slate-500 bg-slate-900/50 border border-slate-800/60 rounded-lg p-4">
+      本轮无新品进入记录（可能全部被漏斗拦截，或市场暂无匹配）。
+    </p>
+  </section>
+
+  <!-- 历史记录 -->
+  <section>
+    <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-3">历史记录 · 最近 60 条</h2>
+    <div id="history" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3"></div>
+  </section>
+
+  <footer class="text-center text-xs text-slate-600 py-6 border-t border-slate-800/60">
+    xianyu-stakeout · 本页面为静态快照，每轮扫描后自动刷新 · 仅供个人学习研究使用
+  </footer>
+</main>
+
+<script>
+const DATA = "__XS_DATA__";
+
+const SELLER_STYLE = {
+  personal:  { text: '个人卖家', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30', star: '★' },
+  merchant:  { text: '商家已拦', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30', star: '✕' },
+  unknown:   { text: '未确认',   cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30', star: '?' },
+  unreviewed:{ text: '未深挖',   cls: 'bg-slate-500/15 text-slate-400 border-slate-500/30', star: '·' },
+  notified:  { text: '已通知',   cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30', star: '·' },
+};
+const sellerBadge = t => {
+  const s = SELLER_STYLE[t] || SELLER_STYLE.unknown;
+  return `<span class="text-[11px] px-1.5 py-0.5 rounded border ${s.cls}">${s.text}</span>`;
+};
+
+const fmtTime = iso => { try { return new Date(iso).toLocaleString('zh-CN', { hour12: false }); } catch { return iso || ''; } };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function statCard(label, value, accent) {
+  return `<div class="rounded-xl border border-slate-800/80 bg-[#0f1621] p-4">
+    <p class="text-xs text-slate-500">${label}</p>
+    <p class="mt-1 text-2xl font-bold ${accent} font-mono">${value}</p>
+  </div>`;
+}
+
+function taskCard(t) {
+  const kw = t.keywords.map(k => `<span class="text-xs px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">${esc(k)}</span>`).join(' ');
+  const price = `${t.minPrice != null ? '¥' + t.minPrice : ''} ~ ${t.maxPrice != null ? '¥' + t.maxPrice : '不限'}`;
+  const inc = t.mustInclude.map(w => `<span class="text-[11px] px-1 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">${esc(w)}</span>`).join(' ');
+  const exc = t.mustExclude.map(w => `<span class="text-[11px] px-1 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20">${esc(w)}</span>`).join(' ');
+  const on = t.enabled
+    ? '<span class="text-[11px] text-emerald-400">● 运行中</span>'
+    : '<span class="text-[11px] text-slate-500">○ 已停用</span>';
+  return `<div class="rounded-xl border border-slate-800/80 bg-[#0f1621] p-4 space-y-2">
+    <div class="flex items-center justify-between"><span class="font-semibold text-slate-200">${esc(t.label)}</span>${on}</div>
+    <div class="flex flex-wrap gap-1">${kw}</div>
+    <p class="text-xs text-slate-500">价格带：${price} · 扫描 ${t.pages ?? '-'} 页</p>
+    ${inc ? `<div class="flex flex-wrap gap-1">${inc}</div>` : ''}
+    ${exc ? `<div class="flex flex-wrap gap-1">${exc}</div>` : ''}
+  </div>`;
+}
+
+function itemCard(it, highlight) {
+  const s = SELLER_STYLE[it.sellerType] || SELLER_STYLE.unknown;
+  const border = highlight && it.sellerType === 'personal' ? 'glow-personal' : '';
+  const nick = it.nickname ? `<p class="text-[11px] text-slate-500 truncate">卖家：${esc(it.nickname)}${it.sameItems != null ? ' · 同类在售 ' + it.sameItems + ' 件' : ''}</p>` : '';
+  return `<div class="rounded-xl border border-slate-800/80 bg-[#0f1621] p-3.5 flex flex-col gap-2 ${border}">
+    <div class="flex items-start justify-between gap-2">
+      <span class="text-amber-400 font-bold text-lg font-mono">¥${it.price}</span>
+      ${sellerBadge(it.sellerType)}
+    </div>
+    <p class="text-sm text-slate-300 line-clamp-2 leading-snug" title="${esc(it.title)}">${esc(it.title)}</p>
+    ${nick}
+    <div class="mt-auto pt-1 flex items-center justify-between">
+      <span class="text-[11px] text-slate-600">${esc(it.tag || '')} · ${fmtTime(it.at)}</span>
+      ${it.url ? `<a href="${esc(it.url)}" target="_blank" class="text-xs text-sky-400 hover:text-sky-300">直达 ↗</a>` : ''}
+    </div>
+  </div>`;
+}
+
+// ---- 渲染 ----
+document.getElementById('meta-engine').textContent = DATA.engine;
+document.getElementById('meta-time').textContent = fmtTime(DATA.generatedAt);
+
+const st = DATA.stats;
+const statEls = document.getElementById('stats');
+if (st) {
+  statEls.innerHTML = [
+    statCard('抓取商品', st.fetched, 'text-slate-100'),
+    statCard('本轮新品', (DATA.items || []).length, 'text-sky-400'),
+    statCard('个人卖家', st.hitsPersonal, 'text-emerald-400'),
+    statCard('商家拦截', countMerchant(DATA.items), 'text-rose-400'),
+    statCard('规格拦截', st.filteredSpec ?? 0, 'text-amber-400'),
+    statCard('扫描页数', st.pages ?? 0, 'text-slate-300'),
+  ].join('');
+} else {
+  statEls.innerHTML = `<div class="col-span-full rounded-xl border border-slate-800/80 bg-[#0f1621] p-4 text-sm text-slate-400">
+    本页面由「npm run report」生成：仅含历史记录，无本轮统计数据。跑一轮 <code class="text-amber-400">npm start</code> 或 <code class="text-amber-400">npm run watch</code> 后即为完整看板。
+  </div>`;
+}
+function countMerchant(items) { return (items || []).filter(i => i.sellerType === 'merchant').length; }
+
+document.getElementById('tasks').innerHTML =
+  (DATA.tasks || []).map(taskCard).join('') || '<p class="text-sm text-slate-500">无任务</p>';
+
+const roundWrap = document.getElementById('round-items');
+const roundBadge = document.getElementById('round-badge');
+if (DATA.items && DATA.items.length) {
+  const sorted = [...DATA.items].sort((a, b) => a.price - b.price);
+  roundWrap.innerHTML = sorted.map(it => itemCard(it, true)).join('');
+  roundBadge.textContent = `${DATA.items.length} 个新品 · 按价格排序`;
+  roundBadge.className = 'text-xs px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30';
+} else {
+  roundWrap.innerHTML = '';
+  roundBadge.textContent = '0 个新品';
+  roundBadge.className = 'text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-400';
+}
+document.getElementById('round-empty').classList.toggle('hidden', !!(DATA.items && DATA.items.length));
+
+document.getElementById('history').innerHTML =
+  (DATA.history || []).map(it => itemCard(it, false)).join('') ||
+  '<p class="text-sm text-slate-500">暂无历史记录，跑一轮扫描后这里会出现商品。</p>';
+</script>
+</body>
+</html>

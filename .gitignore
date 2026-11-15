@@ -1,0 +1,13 @@
+# 运行产物与隐私数据（严禁入库）
+logs/
+data/
+user-data/
+config.json
+*.bak
+*.tmp
+
+# 旧版产物
+probe-report.json
+
+# 依赖
+node_modules/
