@@ -38,6 +38,55 @@ let stopping = false;
 process.on('SIGINT', () => { stopping = true; log.i('收到退出信号（Ctrl+C），本轮结束后退出...'); });
 process.on('SIGTERM', () => { stopping = true; log.i('收到 SIGTERM，本轮结束后退出...'); });
 
+/* ---- 单实例锁：防"双击脚本两次 / 开机自启 + 手动启动"导致多进程重复扫描 ---- */
+const LOCK_FILE = path.join(ROOT, 'data', 'watch.lock');
+let lockFd = null;
+
+function acquireLock() {
+  try {
+    lockFd = fs.openSync(LOCK_FILE, 'wx');
+    fs.writeFileSync(LOCK_FILE, String(process.pid));
+    return true;
+  } catch (_) {
+    // 锁已存在：持有进程还活着 → 退出；死锁（上次没清理）→ 接管
+    let pid = NaN;
+    try { pid = parseInt(fs.readFileSync(LOCK_FILE, 'utf8').trim(), 10); } catch (_) {}
+    let alive = false;
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+      try { process.kill(pid, 0); alive = true; } catch (_) { alive = false; }
+    }
+    if (alive) return false;
+    log.w(`发现陈旧锁（持有进程 ${pid} 已不在），自动接管`);
+    try { fs.rmSync(LOCK_FILE, { force: true }); } catch (_) {}
+    try {
+      lockFd = fs.openSync(LOCK_FILE, 'wx');
+      fs.writeFileSync(LOCK_FILE, String(process.pid));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+function releaseLock() {
+  try { fs.rmSync(LOCK_FILE, { force: true }); } catch (_) {}
+  try { if (lockFd != null) fs.closeSync(lockFd); } catch (_) {}
+  lockFd = null;
+}
+
+if (!acquireLock()) {
+  // 注意：这里不用 process.exit(0)——非 TTY 下 stdout 异步缓冲会被 exit 丢弃，
+  // 提示信息看不到；走正常结束流程让缓冲落盘
+  log.e('另一个闲鱼盯梢后台进程已在运行（data/watch.lock），本次启动退出。');
+  log.i('如需重启：先运行 scripts/stop-background.bat 停掉旧进程。');
+} else {
+  process.on('exit', releaseLock);
+  loop().catch(e => {
+    log.e('调度器 fatal', e);
+    process.exitCode = 1;
+  });
+}
+
 /** 可中断的等待：每秒醒一次检查 stopping */
 async function interruptibleSleep(ms) {
   const until = Date.now() + ms;
@@ -91,6 +140,7 @@ async function loop() {
     await interruptibleSleep(Math.max(1000, earliest - Date.now()));
   }
   log.i('调度器已退出');
+  releaseLock();
 }
 
 loop().catch(e => {

@@ -16,7 +16,7 @@
     "watch": "node bin/cli.js watch",
     "report": "node bin/cli.js report",
     "smoke": "node bin/cli.js smoke",
-    "test": "node --test"
+    "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {
     "patchright": "^1.64.3"
