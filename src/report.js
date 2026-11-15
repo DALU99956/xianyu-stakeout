@@ -15,7 +15,15 @@ import * as dedupe from './core/dedupe.js';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const log = makeLogger(ROOT);
 
-function buildData(cfg, stats, roundItems, seen) {
+function readAlerts(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, 'data', 'alerts.json'), 'utf8')).alerts || [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function buildData(root, cfg, stats, roundItems, seen) {
   const now = new Date().toISOString();
 
   // 本轮命中的新品（含被漏斗拦截的，便于观察漏斗行为）
@@ -44,6 +52,7 @@ function buildData(cfg, stats, roundItems, seen) {
     generatedAt: now,
     engine: (cfg.engine && cfg.engine.name) || 'playwright',
     stats: stats || null,
+    alerts: readAlerts(root),
     tasks: (cfg.tasks || []).map(t => ({
       id: t.id, label: t.label || t.id, enabled: !!t.enabled,
       keywords: t.keywords || [],
@@ -72,7 +81,7 @@ function renderTemplate(root, data) {
 async function generateReport(root, cfg, stats, roundItems) {
   let seen = null;
   try { seen = dedupe.loadSeen(root); } catch (_) {}
-  const html = renderTemplate(root, buildData(cfg, stats, roundItems, seen));
+  const html = renderTemplate(root, buildData(root, cfg, stats, roundItems, seen));
   const outDir = path.join(root, 'data');
   fs.mkdirSync(outDir, { recursive: true });
   const file = path.join(outDir, 'status.html');

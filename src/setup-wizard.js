@@ -139,6 +139,7 @@ async function askOneTask(index) {
   const mustInclude = toWords(await ask('⑤ 必含规格词（如 24G 24GB 24+256，回车=不限规格）'));
   const mustExclude = toWords(await ask('⑥ 必排除规格词（如 16G 16GB，回车=不排除）'));
   const pages = Math.min(Math.max(toNum(await ask('⑦ 每轮扫描页数', { def: 3 }), 3), 1), 3);
+  const interval = toNum(await ask('⑧ 本任务独立扫描间隔（分钟，回车=用全局间隔）'), undefined);
 
   return {
     id: `task-${index}-${Date.now().toString(36)}`,
@@ -151,6 +152,7 @@ async function askOneTask(index) {
     ...(mustInclude.length ? { mustInclude } : {}),
     ...(mustExclude.length ? { mustExclude } : {}),
     pages,
+    ...(interval != null ? { intervalMinutes: interval } : {}),
     notifyDesktop: true,
   };
 }

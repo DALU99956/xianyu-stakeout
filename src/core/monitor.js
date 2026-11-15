@@ -31,6 +31,19 @@ function summarizeItem(it) {
   return `¥${it.price} ${it.title}`.slice(0, 80);
 }
 
+/** 告警持久化：每轮结束时整体覆盖（干净轮次自动清除旧告警），report.js 从这里读 */
+function writeAlerts(alerts) {
+  const file = path.join(ROOT, 'data', 'alerts.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ updatedAt: new Date().toISOString(), alerts }, null, 2),
+    'utf8'
+  );
+}
+
+const isRiskReason = r => /滑块|验证码|安全验证|风控/.test(r || '');
+
 /**
  * 卖家背景审查：进详情页 → 拿昵称/主页链接 → 黑名单判定 → 进主页数在售同类。
  * 返回 { type: 'personal'|'merchant'|'unknown', nickname, sellerUrl, totalItems, sameItems, reason }
@@ -103,19 +116,29 @@ async function waitForLogin(adapter) {
   return false;
 }
 
-async function runRound(adapter) {
+async function runRound(adapter, taskIds) {
   // 0. 启动浏览器会话（通道降级：chrome → msedge → 内置 Chromium）
   await adapter.openSpace();
+
+  const roundAlerts = []; // 本轮告警（风控/登录墙），收轮时写入 data/alerts.json 供看板展示
 
   // 1. 登录态/风控检查（打开首页 → 关键词判定）
   await adapter.gotoHome();
   const state = await adapter.checkLoginState();
   if (!state.ok) {
-    log.w('需要人工介入: ' + state.reason);
-    await desktop.toast('闲鱼盯梢：需要人工介入', [state.reason, '请在浏览器窗口完成登录/验证'], cfg.notify);
+    const kind = isRiskReason(state.reason) ? 'risk' : 'login';
+    log.e(`⚠️⚠️⚠️  需要人工介入（${kind === 'risk' ? '【风控拦截】请前往浏览器完成滑块/验证码' : '【登录失效】请前往浏览器重新扫码'}）`);
+    log.e(`⚠️ 原因: ${state.reason}`);
+    await desktop.toast(
+      kind === 'risk' ? '闲鱼盯梢：⚠️ 风控拦截，请人工处理' : '闲鱼盯梢：需要人工介入',
+      [state.reason, '请在浏览器窗口完成滑块/验证码或扫码登录'], cfg.notify
+    );
+    roundAlerts.push({ type: kind, reason: state.reason, at: new Date().toISOString() });
     const headless = !!(cfg.engine && cfg.engine.headless);
     const recovered = headless ? false : await waitForLogin(adapter);
     if (!recovered) {
+      writeAlerts(roundAlerts);
+      try { await generateReport(ROOT, cfg, null, []); } catch (_) {}
       log.w('登录态未恢复，本轮结束（exit 2）');
       process.exitCode = 2;
       return;
@@ -124,7 +147,8 @@ async function runRound(adapter) {
 
   const stats = { pages: 0, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0, filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredSpecInc: 0, filteredSpecExc: 0, sources: {} };
   const seen = dedupe.loadSeen(ROOT);
-  const keywordTasks = cfg.tasks.filter(t => t.enabled && t.type === 'keyword');
+  const keywordTasks = cfg.tasks.filter(t => t.enabled && t.type === 'keyword')
+    .filter(t => !taskIds || taskIds.includes(t.id));
 
   // ===== 第一阶段：按「唯一关键词」分组扫描（同关键词只扫一遍，防重复访问） =====
   const kwGroups = new Map(); // kw -> [tasks]
@@ -176,8 +200,10 @@ async function runRound(adapter) {
 
         // 风控信号：连续多页 0 商品 → 可能滑块/改版/登录失效
         if (deduped.length === 0 && page >= (cfg.risk.zeroItemsThreshold || 2)) {
-          log.w(`kw=${kw} 连续 ${page} 页 0 商品，可能页面改版或触发风控，请人工检查`);
-          await desktop.toast('闲鱼盯梢：抓取异常', [`「${kw}」连续 ${page} 页 0 商品，请人工检查`], cfg.notify);
+          const reason = `「${kw}」连续 ${page} 页 0 商品，疑似风控或页面改版，请人工检查`;
+          log.e(`⚠️⚠️⚠️  风控告警: ${reason}`);
+          roundAlerts.push({ type: 'risk', reason, at: new Date().toISOString() });
+          await desktop.toast('闲鱼盯梢：⚠️ 抓取异常', [`「${kw}」连续 ${page} 页 0 商品，请人工检查`], cfg.notify);
           break;
         }
 
@@ -317,7 +343,11 @@ async function runRound(adapter) {
   const srcSummary = Object.entries(stats.sources).map(([s, n]) => `${s}×${n}`).join(' ');
   log.i(`=========== 收轮 pages=${stats.pages} fetched=${stats.fetched} hit=${stats.hits} 个人=${stats.hitsPersonal} 滤低价=${stats.filteredPrice} 滤排除词=${stats.filteredKeyword} 规格拦截=${stats.filteredSpec}（缺必含=${stats.filteredSpecInc} 命中排除=${stats.filteredSpecExc}）err=${stats.errors} 来源[${srcSummary}] ===========`);
 
-  // 看板更新（失败不影响主流程）
+  // 告警落盘（干净轮次覆盖为空数组 → 自动清除旧告警）+ 看板更新（失败不影响主流程）
+  writeAlerts(roundAlerts);
+  if (roundAlerts.length) {
+    log.e(`⚠️ 本轮存在 ${roundAlerts.length} 条未处理告警，已标记到看板（npm run report 查看）`);
+  }
   try {
     const file = await generateReport(ROOT, cfg, stats, roundItems);
     log.i(`看板已更新: ${file}`);
@@ -327,13 +357,15 @@ async function runRound(adapter) {
   return stats;
 }
 
-/** 单轮入口：创建引擎 → 跑一轮 → 关闭。返回本轮 stats（scheduler / cli 复用） */
-async function runOnce() {
+/** 单轮入口：创建引擎 → 跑一轮 → 关闭。返回本轮 stats（scheduler / cli 复用）
+ *  @param {string[]} [taskIds] 仅扫描指定任务（不传=全部启用任务）；调度器按任务独立间隔分流时使用 */
+async function runOnce(taskIds) {
   const engineName = (cfg.engine && cfg.engine.name) || 'playwright';
-  log.i(`================ 闲鱼盯梢 开轮（engine=${engineName}）================`);
+  const scope = taskIds ? `，任务范围=[${taskIds.join(',')}]` : '';
+  log.i(`================ 闲鱼盯梢 开轮（engine=${engineName}${scope}）================`);
   const adapter = await createEngine(cfg, log);
   try {
-    return await runRound(adapter);
+    return await runRound(adapter, taskIds);
   } finally {
     await adapter.close().catch(() => {});
     log.i('浏览器会话已关闭');

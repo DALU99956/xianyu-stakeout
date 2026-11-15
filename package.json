@@ -15,7 +15,8 @@
     "start": "node src/core/monitor.js",
     "watch": "node bin/cli.js watch",
     "report": "node bin/cli.js report",
-    "smoke": "node bin/cli.js smoke"
+    "smoke": "node bin/cli.js smoke",
+    "test": "node --test"
   },
   "dependencies": {
     "patchright": "^1.64.3"

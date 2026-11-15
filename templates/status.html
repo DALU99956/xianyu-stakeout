@@ -36,6 +36,9 @@
 
 <main class="max-w-7xl mx-auto px-6 py-6 space-y-8">
 
+  <!-- 告警横幅（风控/登录墙） -->
+  <section id="alerts" class="hidden"></section>
+
   <!-- 统计卡 -->
   <section id="stats" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3"></section>
 
@@ -131,6 +134,30 @@ function itemCard(it, highlight) {
 // ---- 渲染 ----
 document.getElementById('meta-engine').textContent = DATA.engine;
 document.getElementById('meta-time').textContent = fmtTime(DATA.generatedAt);
+
+// 告警横幅：风控拦截 / 登录失效，醒目标记"请人工前往浏览器处理"
+const alertsEl = document.getElementById('alerts');
+const alerts = DATA.alerts || [];
+if (alerts.length) {
+  const isRisk = a => a.type === 'risk';
+  const worst = alerts.some(isRisk) ? 'risk' : 'login';
+  alertsEl.className = 'rounded-xl border p-4 ' + (worst === 'risk'
+    ? 'bg-rose-500/10 border-rose-500/40'
+    : 'bg-amber-500/10 border-amber-500/40');
+  alertsEl.innerHTML = `
+    <div class="flex items-start gap-3">
+      <span class="text-2xl">⚠️</span>
+      <div class="space-y-1">
+        <p class="font-bold ${worst === 'risk' ? 'text-rose-400' : 'text-amber-400'}">
+          ${worst === 'risk' ? '风控拦截：请人工前往浏览器处理滑块/验证码！' : '登录失效：请人工前往浏览器重新扫码！'}
+        </p>
+        ${alerts.map(a => `<p class="text-sm text-slate-300">${esc(a.reason)} <span class="text-slate-500 text-xs">· ${fmtTime(a.at)}</span></p>`).join('')}
+        <p class="text-xs text-slate-500">处理完成后跑一轮 <code class="text-slate-300">npm start</code> 或 <code class="text-slate-300">npm run watch</code>，本告警将自动清除。</p>
+      </div>
+    </div>`;
+} else {
+  alertsEl.classList.add('hidden');
+}
 
 const st = DATA.stats;
 const statEls = document.getElementById('stats');

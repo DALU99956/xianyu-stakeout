@@ -330,8 +330,9 @@ export class PlaywrightAdapter extends EngineBase {
   async close() {
     if (this._closed) return;
     this._closed = true;
-    try { await this.ctx.close(); } catch (_) {}
+    try { await this.ctx.close(); } catch (_) {} // 关闭 BrowserContext：释放进程/句柄/内存，防长跑泄漏
     this.ctx = null;
     this.page = null;
+    this.apiCaptures = []; // 释放拦截缓冲引用
   }
 }

@@ -7,6 +7,8 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](#)
 [![Runtime](https://img.shields.io/badge/runtime-Node.js%20%E2%89%A520.11-green)](#)
 [![Engine](https://img.shields.io/badge/engine-Patchright%20%28反检测%29-orange)](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-nodejs)
+[![Tests](https://img.shields.io/badge/tests-25%20passing-brightgreen)](./test)
+[![CI](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-nodejs/actions/workflows/test.yml/badge.svg)](#)
 [![License](https://img.shields.io/badge/license-MIT-brightgreen)](./LICENSE)
 
 *这里放项目动图（TODO：录制「扫码登录 → 命中弹窗 → 点击直达商品 → 看板」全过程 GIF）*
@@ -87,6 +89,7 @@ npm run watch
 | `npm run watch` | 进程内定时循环监控（跨平台，无需系统计划任务） |
 | `npm run report` | 手动刷新看板 |
 | `npm run smoke` | 引擎冒烟测试（排查"抓不到"时先用这个） |
+| `npm test` | 单元测试（25 个用例：规格匹配边界 / 提取层解析），CI 每次 push 自动跑 |
 | `node bin/cli.js <cmd>` | 等价的统一 CLI 入口 |
 
 ## 配置速查（config.json）
@@ -99,6 +102,7 @@ npm run watch
 | `tasks[].mustExclude` | 规格必排除词（如 `["16G","16+256"]`），优先级高于必含 |
 | `tasks[].pages` | 每轮扫描页数（风控上限 3 页） |
 | `global.intervalMinutes / minIntervalMinutes` | 轮次间隔上下限（随机抖动） |
+| `tasks[].intervalMinutes` | 任务级独立间隔（优先于全局；如"热点目标 15 分钟、长尾目标 60 分钟"） |
 | `global.excludeKeywords` | 全局排除词（默认滤"租赁/起拍"等） |
 | `sellerCheck.nicknameBlacklist` | 卖家昵称黑名单（命中即判商家） |
 | `sellerCheck.maxSameItemCount` | 卖家主页同类在售超过此数 → 判贩子 |
