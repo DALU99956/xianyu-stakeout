@@ -49,6 +49,45 @@ function findPrice(node) {
  * @param {*} json 任意已解析的 mtop 响应体
  * @param {object} lim { titleMinLength, maxItems, maxDepth }
  */
+/** 从 exContent.fishTags 提取标签文本（发布时间 / 想要人数 / 信用 / 服务保障） */
+function extractTags(ex) {
+  const out = [];
+  const ft = ex && ex.fishTags;
+  if (!ft || typeof ft !== 'object') return out;
+  for (const grp of Object.values(ft)) {
+    const list = grp && grp.tagList;
+    if (!Array.isArray(list)) continue;
+    for (const t of list) {
+      const d = (t && t.data) || {};
+      const txt = d.content || d.text || d.title;
+      if (typeof txt === 'string' && txt.trim()) out.push(txt.trim().slice(0, 20));
+    }
+  }
+  return out.slice(0, 8);
+}
+
+/** "15分钟前发布" / "1小时前发布" → 上架分钟数（排序、抢新用）；解析不出返回 null */
+function parsePostedMinutes(tags) {
+  for (const t of tags || []) {
+    let m;
+    if (/刚刚/.test(t)) return 0;
+    if ((m = t.match(/^(\d+)\s*秒前/))) return Math.floor(+m[1] / 60);
+    if ((m = t.match(/^(\d+)\s*分钟前/))) return +m[1];
+    if ((m = t.match(/^(\d+)\s*小时前/))) return +m[1] * 60;
+    if ((m = t.match(/^(\d+)\s*天前/))) return +m[1] * 1440;
+  }
+  return null;
+}
+
+/** "3人想要" → 3 */
+function parseWantCount(tags) {
+  for (const t of tags || []) {
+    const m = t.match(/^(\d+)\s*人想要/);
+    if (m) return +m[1];
+  }
+  return null;
+}
+
 function deepScanItems(json, lim) {
   lim = lim || {};
   const minLen = lim.titleMinLength || 6;
@@ -66,9 +105,19 @@ function deepScanItems(json, lim) {
     }
     if (!node || typeof node !== 'object') return;
 
-    // 商品卡片结构：{data:{item:{main:{exContent:{title, userNickName}, detailParams:{...}}}}}}
+    // 商品卡片结构：{data:{item:{main:{exContent:{title, userNickName, fishTags, area}, detailParams:{...}}}}}}
     const ownEx = node.exContent && typeof node.exContent === 'object' ? node.exContent : null;
-    const nextCtx = ownEx ? { description: ownEx.title || '', sellerNick: ownEx.userNickName || '' } : ctx;
+    const tags = ownEx ? extractTags(ownEx) : [];
+    const nextCtx = ownEx
+      ? {
+        description: ownEx.title || '',
+        sellerNick: ownEx.userNickName || '',
+        area: ownEx.area || '',
+        tags,
+        postedMinutes: parsePostedMinutes(tags),
+        wantCount: parseWantCount(tags),
+      }
+      : ctx;
 
     let id = null;
     for (const k of ID_KEYS) {
@@ -97,6 +146,10 @@ function deepScanItems(json, lim) {
             price,
             description: fullText.replace(/\s+/g, ' ').trim().slice(0, 500),
             sellerNick: nextCtx.sellerNick || '',
+            area: nextCtx.area || '',
+            tags: nextCtx.tags || [],
+            postedMinutes: nextCtx.postedMinutes ?? null,
+            wantCount: nextCtx.wantCount ?? null,
           });
           return; // 命中商品节点后不再下钻
         }
@@ -106,7 +159,7 @@ function deepScanItems(json, lim) {
     for (const v of Object.values(node)) visit(v, depth + 1, nextCtx);
   };
 
-  visit(json, 0, { description: '', sellerNick: '' });
+  visit(json, 0, { description: '', sellerNick: '', area: '', tags: [], postedMinutes: null, wantCount: null });
   return items;
 }
 

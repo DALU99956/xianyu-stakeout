@@ -363,8 +363,12 @@ async function runRound(adapter, taskIds) {
           taskId: task.id, tag,
           itemId: f.itemId, title: f.title, price: f.price, url: f.url || cfg.site.itemUrlTemplate.replace('{itemId}', f.itemId),
           sellerType: f.seller ? f.seller.type : (scEnabled ? 'unreviewed' : 'notified'),
-          nickname: (f.seller && f.seller.nickname) || null,
+          nickname: (f.seller && f.seller.nickname) || f.sellerNick || null,
           sameItems: (f.seller && f.seller.sameItems) ?? null,
+          area: f.area || null,
+          tags: Array.isArray(f.tags) ? f.tags.slice(0, 5) : [],
+          postedMinutes: f.postedMinutes ?? null,
+          wantCount: f.wantCount ?? null,
         });
       }
     }

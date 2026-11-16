@@ -10,44 +10,140 @@
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-track { background: #0b0f14; }
   ::-webkit-scrollbar-thumb { background: #1f2937; border-radius: 5px; }
-  input { color-scheme: dark; }
+  input, textarea, select { color-scheme: dark; }
+  .num { font-variant-numeric: tabular-nums; }
+  .fade-in { animation: fadeIn .35s ease-out both; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 </style>
 </head>
 <body class="bg-[#0b0f14] text-slate-200 min-h-screen">
 
-<header class="border-b border-slate-800/80 bg-[#0d1219]/90 sticky top-0 backdrop-blur z-10">
-  <div class="max-w-6xl mx-auto px-6 py-3 flex items-center justify-between">
-    <div class="flex items-center gap-3">
-      <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-lg">🛰️</div>
-      <div>
-        <h1 class="text-lg font-bold text-slate-100 leading-tight">闲鱼盯梢 · 控制台</h1>
-        <p class="text-xs text-slate-500">本地网页 · 关闭此页面不影响后台运行</p>
+<header class="border-b border-slate-800/80 bg-[#0d1219]/90 sticky top-0 backdrop-blur z-20">
+  <div class="max-w-6xl mx-auto px-6 py-3 flex items-center justify-between gap-4">
+    <div class="flex items-center gap-3 min-w-0">
+      <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-lg shrink-0">🛰️</div>
+      <div class="min-w-0">
+        <h1 class="text-lg font-bold text-slate-100 leading-tight truncate">闲鱼盯梢 · 控制台</h1>
+        <p class="text-xs text-slate-500 truncate">纯本地运行 · 关掉本页不影响后台挂机</p>
       </div>
     </div>
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-2 shrink-0">
       <span id="badge" class="text-sm px-3 py-1 rounded-full border"></span>
-      <button onclick="window.open('/dashboard')" class="text-sm px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">📊 打开看板</button>
+      <button onclick="window.open('/dashboard')" class="text-sm px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">📊 看板</button>
+      <a href="/api/export" class="text-sm px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">⬇ CSV</a>
     </div>
   </div>
 </header>
 
-<main class="max-w-6xl mx-auto px-6 py-6 space-y-8">
+<main class="max-w-6xl mx-auto px-6 py-6 space-y-6">
 
-  <!-- 提示条 -->
   <div id="toast" class="hidden rounded-xl border px-4 py-3 text-sm"></div>
 
-  <!-- 控制区 -->
+  <!-- ① 运行状态 + 主操作 -->
   <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
-    <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">后台挂机</h2>
-    <div class="flex items-center gap-4 flex-wrap">
-      <button id="btn-start" onclick="api('start')" class="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-base disabled:opacity-40 disabled:cursor-not-allowed">▶ 启动挂机</button>
-      <button id="btn-stop" onclick="api('stop')" class="px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-base disabled:opacity-40 disabled:cursor-not-allowed">■ 停止挂机</button>
-      <p id="run-info" class="text-sm text-slate-500"></p>
+    <div class="flex flex-wrap items-center gap-x-8 gap-y-4">
+      <div class="flex items-center gap-3">
+        <div id="run-dot" class="w-3 h-3 rounded-full bg-slate-600"></div>
+        <div>
+          <p id="run-title" class="text-base font-bold text-slate-200">已停止</p>
+          <p id="run-sub" class="text-xs text-slate-500">—</p>
+        </div>
+      </div>
+      <div class="h-10 w-px bg-slate-800 hidden md:block"></div>
+      <div>
+        <p class="text-[11px] text-slate-500">上次扫描</p>
+        <p id="last-scan" class="text-sm text-slate-300 num">—</p>
+      </div>
+      <div>
+        <p class="text-[11px] text-slate-500">任务</p>
+        <p id="task-sum" class="text-sm text-slate-300 num">—</p>
+      </div>
+      <div>
+        <p class="text-[11px] text-slate-500">引擎</p>
+        <p id="engine" class="text-sm text-slate-300">—</p>
+      </div>
+      <div class="flex-1"></div>
+      <div class="flex gap-3">
+        <button id="btn-start" onclick="api('start')" class="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed">▶ 启动挂机</button>
+        <button id="btn-stop" onclick="api('stop')" class="px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed">■ 停止挂机</button>
+      </div>
     </div>
-    <p class="mt-3 text-xs text-slate-500">启动后本页面可以关掉：监控在后台独立运行，命中商品会弹 Windows 桌面通知。首次启动会弹出浏览器窗口——如提示登录，扫码一次即可（之后免登录）。</p>
   </section>
 
-  <!-- 任务列表 -->
+  <!-- ② KPI 四卡 -->
+  <section class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="rounded-xl border border-slate-800/80 bg-[#0f1621] p-4">
+      <p class="text-[11px] text-slate-500">本轮扫描商品</p>
+      <p id="k-fetched" class="text-3xl font-bold text-slate-100 num mt-1">—</p>
+      <p id="k-fetched-sub" class="text-[11px] text-slate-500 mt-1">—</p>
+    </div>
+    <div class="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-4">
+      <p class="text-[11px] text-emerald-400/80">本轮命中目标</p>
+      <p id="k-hits" class="text-3xl font-bold text-emerald-400 num mt-1">—</p>
+      <p id="k-hits-sub" class="text-[11px] text-slate-500 mt-1">—</p>
+    </div>
+    <div class="rounded-xl border border-slate-800/80 bg-[#0f1621] p-4">
+      <p class="text-[11px] text-slate-500">累计扫描</p>
+      <p id="k-total-fetched" class="text-3xl font-bold text-slate-100 num mt-1">—</p>
+      <p id="k-total-fetched-sub" class="text-[11px] text-slate-500 mt-1">—</p>
+    </div>
+    <div class="rounded-xl border border-amber-500/25 bg-amber-500/[0.05] p-4">
+      <p class="text-[11px] text-amber-400/80">累计命中</p>
+      <p id="k-total-hits" class="text-3xl font-bold text-amber-400 num mt-1">—</p>
+      <p id="k-total-hits-sub" class="text-[11px] text-slate-500 mt-1">—</p>
+    </div>
+  </section>
+
+  <!-- ③ 漏斗 + 风控（左右） -->
+  <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <!-- 漏斗 -->
+    <div class="lg:col-span-2 rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
+      <div class="flex items-center justify-between mb-4">
+        <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider">本轮过滤明细</h2>
+        <span id="funnel-src" class="text-[11px] text-slate-500"></span>
+      </div>
+      <div id="funnel" class="space-y-2.5 text-sm"></div>
+      <p class="mt-4 text-[11px] text-slate-500 leading-relaxed">各级为并列拦截数（同一商品被多个任务命中会重复计入，故规格拦截数可能大于抓取数）。最终命中 = 价格对 + 规格对 + 卖家审查通过。</p>
+    </div>
+
+    <!-- 风控 -->
+    <div id="risk-card" class="rounded-2xl border p-5">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-semibold uppercase tracking-wider opacity-80">风控状态</h2>
+        <span id="risk-badge" class="text-[11px] px-2 py-0.5 rounded-full border"></span>
+      </div>
+      <p id="risk-title" class="text-2xl font-bold mb-1">—</p>
+      <p id="risk-hint" class="text-xs leading-relaxed opacity-80"></p>
+      <div id="risk-alerts" class="mt-3 space-y-1.5 text-xs max-h-40 overflow-auto"></div>
+      <div class="mt-4 pt-3 border-t border-white/10 text-[11px] opacity-70 leading-relaxed">
+        判定依据：最近 5 轮空结果次数、抓取错误数、活动告警。遇到滑块请到弹出的浏览器窗口手动完成。
+      </div>
+    </div>
+  </section>
+
+  <!-- ④ 本轮命中商品 -->
+  <section>
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider">本轮命中商品</h2>
+      <span id="items-count" class="text-xs text-slate-500"></span>
+    </div>
+    <div id="items" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+  </section>
+
+  <!-- ⑤ 扫描趋势 -->
+  <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
+    <div class="flex items-center justify-between mb-4">
+      <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider">最近轮次趋势</h2>
+      <div class="flex items-center gap-4 text-[11px] text-slate-500">
+        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-slate-600"></span>扫描量</span>
+        <span class="flex items-center gap-1"><span class="text-emerald-400 font-bold">n</span>命中数</span>
+      </div>
+    </div>
+    <div id="trend" class="flex gap-2 h-28"></div>
+    <p id="trend-empty" class="text-xs text-slate-500">还没有轮次记录——启动挂机跑一轮后这里会出现趋势。</p>
+  </section>
+
+  <!-- ⑥ 任务列表 -->
   <section>
     <div class="flex items-center justify-between mb-3">
       <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider">监控任务</h2>
@@ -56,7 +152,7 @@
     <div id="tasks" class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4"></div>
   </section>
 
-  <!-- 添加任务 -->
+  <!-- ⑦ 添加任务 -->
   <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
     <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">➕ 添加 / 修改任务</h2>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 text-sm">
@@ -76,7 +172,7 @@
     </div>
   </section>
 
-  <!-- 全局设置 -->
+  <!-- ⑧ 全局设置 -->
   <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
     <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">⚙️ 全局设置</h2>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 text-sm">
@@ -93,7 +189,21 @@
     <button onclick="saveConfig()" class="mt-4 px-5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold">💾 保存全部配置</button>
   </section>
 
-  <!-- 日志 -->
+  <!-- ⑨ 系统 -->
+  <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
+    <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">🖥️ 系统</h2>
+    <div class="flex flex-wrap items-center gap-x-8 gap-y-3 text-sm">
+      <label class="flex items-center gap-2 text-slate-300">
+        <input id="autostart" type="checkbox" onchange="toggleAutostart(this)" class="w-4 h-4 accent-emerald-500">
+        开机自动后台挂机
+      </label>
+      <span id="autostart-hint" class="text-xs text-slate-500"></span>
+      <div class="flex-1"></div>
+      <a href="/api/export" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">⬇ 导出命中记录 CSV</a>
+    </div>
+  </section>
+
+  <!-- ⑩ 日志 -->
   <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
     <div class="flex items-center justify-between mb-3">
       <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider">实时日志（每 3 秒刷新）</h2>
@@ -112,6 +222,7 @@ let editingId = null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const wordsToText = a => (a || []).join(' ');
+const fmtNum = n => (n == null ? '—' : Number(n).toLocaleString('zh-CN'));
 
 function toast(msg, kind) {
   const el = $('toast');
@@ -126,6 +237,26 @@ function toast(msg, kind) {
   el._t = setTimeout(() => el.classList.add('hidden'), 6000);
 }
 
+const fmtTime = iso => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+const agoText = iso => {
+  if (!iso) return '从未扫描';
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return '刚刚';
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return '刚刚';
+  if (m < 60) return `${m} 分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时前`;
+  return `${Math.floor(h / 24)} 天前`;
+};
+
 async function api(action) {
   const r = await fetch('/api/' + action, { method: 'POST' });
   const j = await r.json();
@@ -134,27 +265,227 @@ async function api(action) {
   return j;
 }
 
+/* ---------- 仪表盘渲染 ---------- */
+
+function renderStatus(s) {
+  const d = s.dash;
+  const running = !!s.running;
+
+  $('badge').textContent = running ? '🟢 运行中' : '⚪ 已停止';
+  $('badge').className = 'text-sm px-3 py-1 rounded-full border ' + (running
+    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+    : 'bg-slate-800 text-slate-400 border-slate-700');
+
+  $('run-dot').className = 'w-3 h-3 rounded-full ' + (running ? 'bg-emerald-400 shadow-[0_0_10px] shadow-emerald-400/60' : 'bg-slate-600');
+  $('run-title').textContent = running ? `运行中 · PID ${s.pid}` : '已停止';
+  $('run-sub').textContent = running ? '后台独立进程 · 关掉本页仍在抓' : '点右侧按钮开始挂机';
+  $('last-scan').textContent = d && d.generatedAt ? `${fmtTime(d.generatedAt)}（${agoText(d.generatedAt)}）` : '从未扫描';
+  $('task-sum').textContent = `${s.taskCount}/${s.taskTotal} 个启用`;
+  $('engine').textContent = (d && d.engine) || 'playwright';
+  $('btn-start').disabled = running;
+  $('btn-stop').disabled = !running;
+
+  // 自启开关
+  if (s.autostart) {
+    $('autostart').checked = !!s.autostart.enabled;
+    $('autostart').disabled = !s.autostart.supported;
+    $('autostart-hint').textContent = s.autostart.supported
+      ? (s.autostart.enabled ? '已加入 Windows 启动项' : '未开启')
+      : '当前系统不支持一键自启';
+  }
+
+  const st = (d && d.stats) || null;
+  const tot = (d && d.totals) || null;
+
+  $('k-fetched').textContent = st ? fmtNum(st.fetched) : '—';
+  $('k-fetched-sub').textContent = st ? `${st.pages || 0} 页 · 错误 ${st.errors || 0}` : '等待首轮扫描';
+  $('k-hits').textContent = st ? fmtNum(st.hits) : '—';
+  $('k-hits-sub').textContent = st ? `个人卖家 ${st.hitsPersonal || 0} 个` : '—';
+  $('k-total-fetched').textContent = tot ? fmtNum(tot.fetched) : '—';
+  $('k-total-fetched-sub').textContent = tot ? `共 ${tot.rounds} 轮` : '—';
+  $('k-total-hits').textContent = tot ? fmtNum(tot.hits) : '—';
+  $('k-total-hits-sub').textContent = tot ? `个人 ${tot.hitsPersonal || 0} 个` : '—';
+
+  renderFunnel(st);
+  renderRisk(d);
+  renderItems(d && d.items, st);
+  renderTrend(d && d.rounds);
+}
+
+function renderFunnel(st) {
+  const box = $('funnel');
+  $('funnel-src').textContent = st && st.sources
+    ? '来源：' + Object.entries(st.sources).map(([k, v]) => `${k}×${v}`).join(' ')
+    : '';
+  if (!st) {
+    box.innerHTML = '<p class="text-xs text-slate-500">还没有本轮数据。</p>';
+    return;
+  }
+  const rows = [
+    { label: '抓取商品', n: st.fetched || 0, cls: 'bg-slate-500', txt: 'text-slate-300' },
+    { label: '滤低价占位', n: st.filteredPrice || 0, cls: 'bg-slate-600', txt: 'text-slate-400' },
+    { label: '滤排除词', n: st.filteredKeyword || 0, cls: 'bg-slate-600', txt: 'text-slate-400' },
+    { label: '滤优惠券/回收', n: st.filteredFake || 0, cls: 'bg-amber-600', txt: 'text-amber-300' },
+    {
+      label: '规格不符', n: st.filteredSpec || 0, cls: 'bg-rose-700', txt: 'text-rose-300',
+      sub: (st.filteredSpecInc || st.filteredSpecExc) ? `缺必含 ${st.filteredSpecInc || 0} / 命中排除 ${st.filteredSpecExc || 0}` : '',
+    },
+    { label: '最终命中', n: st.hits || 0, cls: 'bg-emerald-500', txt: 'text-emerald-300' },
+  ];
+  const max = Math.max(1, ...rows.map(r => r.n));
+  box.innerHTML = rows.map(r => `
+    <div class="flex items-center gap-3">
+      <span class="w-24 shrink-0 text-xs ${r.txt}">${r.label}</span>
+      <div class="flex-1 h-5 rounded bg-slate-900/70 overflow-hidden">
+        <div class="h-full ${r.cls} rounded transition-all duration-500" style="width:${Math.max(r.n ? 3 : 0, (r.n / max) * 100)}%"></div>
+      </div>
+      <span class="w-10 text-right text-xs ${r.txt} num">${r.n}</span>
+    </div>
+    ${r.sub ? `<div class="pl-24 -mt-1.5 text-[10px] text-slate-600">${r.sub}</div>` : ''}`).join('');
+}
+
+function renderRisk(d) {
+  const card = $('risk-card');
+  const badge = $('risk-badge');
+  const alerts = (d && d.alerts) || [];
+  const rounds = (d && d.rounds) || [];
+  const recent = rounds.slice(-5);
+  const riskAlerts = alerts.filter(a => /滑块|验证码|安全验证|风控/.test(a.reason || ''));
+
+  let level = 'ok';
+  if (riskAlerts.length) level = 'bad';
+  else if (recent.filter(r => (r.fetched || 0) === 0).length >= 2) level = 'warn';
+  else if (recent.some(r => (r.errors || 0) > 0)) level = 'warn';
+
+  const conf = {
+    ok: {
+      card: 'border-emerald-500/25 bg-emerald-500/[0.04]',
+      title: 'text-emerald-400', badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+      label: '正常', t: '健康', hint: '最近几轮抓取正常，没有触发滑块或安全验证。',
+    },
+    warn: {
+      card: 'border-amber-500/30 bg-amber-500/[0.05]',
+      title: 'text-amber-400', badge: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+      label: '注意', t: '疑似异常', hint: '最近有轮次抓取为空或报错，可能是登录失效、页面改版或轻度风控。建议点「看板」看截图确认。',
+    },
+    bad: {
+      card: 'border-rose-500/40 bg-rose-500/[0.07]',
+      title: 'text-rose-400', badge: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
+      label: '拦截', t: '风控拦截', hint: '检测到滑块/安全验证：请到弹出的浏览器窗口人工完成验证，完成后下一轮会自动恢复。',
+    },
+  }[level];
+
+  card.className = 'rounded-2xl border p-5 ' + conf.card;
+  $('risk-title').className = 'text-2xl font-bold mb-1 ' + conf.title;
+  $('risk-title').textContent = conf.t;
+  $('risk-title').classList.add(conf.title);
+  badge.textContent = conf.label;
+  badge.className = 'text-[11px] px-2 py-0.5 rounded-full border ' + conf.badge;
+  $('risk-hint').textContent = conf.hint;
+
+  const list = $('risk-alerts');
+  if (!alerts.length) {
+    list.innerHTML = '<p class="opacity-60">无活动告警</p>';
+  } else {
+    list.innerHTML = alerts.slice(0, 6).map(a => `
+      <div class="flex gap-2 items-start">
+        <span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] border border-current opacity-80">${a.type === 'risk' ? '风控' : '异常'}</span>
+        <span class="opacity-90">${esc(a.reason || '')}</span>
+        <span class="ml-auto shrink-0 opacity-50">${fmtTime(a.at)}</span>
+      </div>`).join('');
+  }
+}
+
+function sellerBadge(t) {
+  if (t === 'personal') return '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">个人</span>';
+  if (t === 'merchant') return '<span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 border border-rose-500/30">商家已拦</span>';
+  if (t === 'unreviewed') return '<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-300 border border-slate-600">未审查</span>';
+  return '<span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">已通知</span>';
+}
+
+function postedTag(it) {
+  const mins = it.postedMinutes;
+  if (mins == null) return '';
+  if (mins <= 30) return `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500 text-slate-900 font-bold">${mins}分钟前</span>`;
+  if (mins <= 120) return `<span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">${mins}分钟前</span>`;
+  if (mins < 1440) return `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-400">${Math.round(mins / 60)}小时前</span>`;
+  return `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-500">${Math.round(mins / 1440)}天前</span>`;
+}
+
+function renderItems(items, st) {
+  const box = $('items');
+  const list = items || [];
+  $('items-count').textContent = st ? `本轮 ${list.length} 条记录（含被拦截）` : '';
+  if (!list.length) {
+    box.innerHTML = `<div class="md:col-span-2 rounded-xl border border-dashed border-slate-800 bg-[#0b0f14] p-8 text-center text-sm text-slate-500">
+      ${st ? '本轮没有命中符合条件的新商品。' : '还没有扫描记录——点上方「启动挂机」跑一轮。'}
+    </div>`;
+    return;
+  }
+  box.innerHTML = list.map(it => `
+    <div class="rounded-xl border ${it.sellerType === 'personal' ? 'border-emerald-500/40 bg-emerald-500/[0.04]' : 'border-slate-800/80 bg-[#0b0f14]'} p-4 space-y-2 fade-in">
+      <div class="flex items-start justify-between gap-2">
+        <p class="text-sm text-slate-200 leading-snug line-clamp-2">${esc(it.title)}</p>
+        <span class="shrink-0 text-base font-bold text-amber-400 num">¥${it.price}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        ${postedTag(it)}
+        ${it.wantCount != null ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">${it.wantCount} 人想要</span>` : ''}
+        ${it.area ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">${esc(it.area)}</span>` : ''}
+        ${sellerBadge(it.sellerType)}
+        ${it.tag ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-500">${esc(it.tag)}</span>` : ''}
+      </div>
+      <div class="flex items-center justify-between pt-1 text-[11px] text-slate-500">
+        <span class="truncate">${esc(it.nickname || '')}${it.sameItems != null ? ' · 在售 ' + it.sameItems + ' 件' : ''}</span>
+        ${it.url ? `<a href="${esc(it.url)}" target="_blank" class="shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">打开商品 ↗</a>` : ''}
+      </div>
+    </div>`).join('');
+}
+
+function renderTrend(rounds) {
+  const box = $('trend');
+  const list = rounds || [];
+  $('trend-empty').style.display = list.length ? 'none' : 'block';
+  if (!list.length) { box.innerHTML = ''; return; }
+  const max = Math.max(1, ...list.map(r => r.fetched || 0));
+  box.innerHTML = list.map(r => {
+    const hF = Math.max(2, Math.round(((r.fetched || 0) / max) * 100));
+    const t = `${fmtTime(r.at)} · 扫描 ${r.fetched || 0} · 命中 ${r.hits || 0}${r.errors ? ' · 错误 ' + r.errors : ''}`;
+    const d = r.at ? new Date(r.at) : null;
+    const label = d ? `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}` : '';
+    return `<div class="flex-1 flex flex-col gap-1 h-full group" title="${esc(t)}">
+      <div class="flex-1 min-h-0 flex items-end justify-center relative">
+        ${r.hits ? `<span class="absolute top-0 text-[10px] font-bold text-emerald-400 num">${r.hits}</span>` : ''}
+        <div class="w-1/2 max-w-[16px] rounded-t ${r.hits ? 'bg-emerald-600/70 group-hover:bg-emerald-500/80' : 'bg-slate-700 group-hover:bg-slate-600'} transition-colors" style="height:${hF}%"></div>
+      </div>
+      <span class="text-[9px] text-slate-600 text-center num truncate">${label}</span>
+    </div>`;
+  }).join('');
+}
+
+/* ---------- 刷新循环 ---------- */
+
 async function refresh() {
   const s = await (await fetch('/api/status')).json();
-  const badge = $('badge');
-  if (s.running) {
-    badge.textContent = '🟢 运行中 · PID ' + s.pid;
-    badge.className = 'text-sm px-3 py-1 rounded-full border bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
-  } else {
-    badge.textContent = '⚪ 已停止';
-    badge.className = 'text-sm px-3 py-1 rounded-full border bg-slate-800 text-slate-400 border-slate-700';
-  }
-  $('btn-start').disabled = s.running;
-  $('btn-stop').disabled = !s.running;
-  $('run-info').textContent = s.running
-    ? `正在监控 ${s.taskCount}/${s.taskTotal} 个任务（挂机中，可关掉本页面）`
-    : `已启用 ${s.taskCount}/${s.taskTotal} 个任务，当前未挂机`;
+  renderStatus(s);
   $('log-file').textContent = s.log.file;
   const pre = $('logs');
   const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
   pre.textContent = (s.log.lines || []).join('\n');
   if (atBottom) pre.scrollTop = pre.scrollHeight;
 }
+
+async function toggleAutostart(el) {
+  const r = await fetch('/api/autostart', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ on: el.checked }),
+  });
+  const j = await r.json();
+  toast(j.msg || (j.ok ? '已更新' : '设置失败'), j.ok ? 'ok' : 'error');
+  el.checked = !!j.enabled;
+}
+
+/* ---------- 配置 ---------- */
 
 async function loadConfig() {
   CFG = await (await fetch('/api/config')).json();
@@ -210,7 +541,7 @@ function addOrUpdateTask() {
     CFG.tasks.push(task);
   }
   clearForm(); renderTasks();
-  saveConfig().then(j => { if (j && j.ok) toast('任务已保存' + (editingId ? '（修改）' : ''), 'ok'); });
+  saveConfig().then(j => { if (j && j.ok) toast('任务已保存', 'ok'); });
 }
 
 function editTask(id) {

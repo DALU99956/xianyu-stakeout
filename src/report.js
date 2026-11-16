@@ -23,7 +23,57 @@ function readAlerts(root) {
   }
 }
 
-function buildData(root, cfg, stats, roundItems, seen) {
+function writeJsonAtomic(file, obj) {
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+/** 追加一条轮次摘要到 data/rounds.json（保留最近 100 轮，供仪表盘累计与趋势图） */
+function appendRound(root, stats) {
+  const file = path.join(root, 'data', 'rounds.json');
+  let rounds = [];
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (Array.isArray(j)) rounds = j;
+  } catch (_) {}
+  if (stats) {
+    rounds.push({
+      at: new Date().toISOString(),
+      fetched: stats.fetched || 0,
+      hits: stats.hits || 0,
+      hitsPersonal: stats.hitsPersonal || 0,
+      pages: stats.pages || 0,
+      errors: stats.errors || 0,
+      filteredPrice: stats.filteredPrice || 0,
+      filteredKeyword: stats.filteredKeyword || 0,
+      filteredSpec: stats.filteredSpec || 0,
+      filteredFake: stats.filteredFake || 0,
+    });
+  }
+  rounds = rounds.slice(-100);
+  try {
+    fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+    writeJsonAtomic(file, rounds);
+  } catch (_) {}
+  return rounds;
+}
+
+/** 累计统计（所有保留轮次求和） */
+function aggregateRounds(rounds) {
+  const t = {
+    rounds: rounds.length, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0,
+    filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredFake: 0,
+  };
+  for (const r of rounds || []) {
+    for (const k of Object.keys(t)) {
+      if (k !== 'rounds') t[k] += Number(r[k]) || 0;
+    }
+  }
+  return t;
+}
+
+function buildData(root, cfg, stats, roundItems, seen, rounds) {
   const now = new Date().toISOString();
 
   // 本轮命中的新品（含被漏斗拦截的，便于观察漏斗行为）
@@ -52,6 +102,8 @@ function buildData(root, cfg, stats, roundItems, seen) {
     generatedAt: now,
     engine: (cfg.engine && cfg.engine.name) || 'playwright',
     stats: stats || null,
+    totals: aggregateRounds(rounds || []),
+    rounds: (rounds || []).slice(-24),
     alerts: readAlerts(root),
     tasks: (cfg.tasks || []).map(t => ({
       id: t.id, label: t.label || t.id, enabled: !!t.enabled,
@@ -81,13 +133,17 @@ function renderTemplate(root, data) {
 async function generateReport(root, cfg, stats, roundItems) {
   let seen = null;
   try { seen = dedupe.loadSeen(root); } catch (_) {}
-  const html = renderTemplate(root, buildData(root, cfg, stats, roundItems, seen));
+  const rounds = appendRound(root, stats);
+  const data = buildData(root, cfg, stats, roundItems, seen, rounds);
+  const html = renderTemplate(root, data);
   const outDir = path.join(root, 'data');
   fs.mkdirSync(outDir, { recursive: true });
   const file = path.join(outDir, 'status.html');
   const tmp = file + '.tmp';
   fs.writeFileSync(tmp, html, 'utf8');
   fs.renameSync(tmp, file);
+  // 机器可读副本：本地网页控制台直接读，避免解析 HTML
+  try { writeJsonAtomic(path.join(outDir, 'status.json'), data); } catch (_) {}
   return file;
 }
 
