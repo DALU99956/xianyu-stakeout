@@ -11,6 +11,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { makeLogger } from './core/logger.js';
 import * as dedupe from './core/dedupe.js';
+import * as riskState from './core/risk-state.js';
+import { loadConfig } from './core/load-config.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const log = makeLogger(ROOT);
@@ -116,12 +118,22 @@ function buildData(root, cfg, stats, roundItems, seen, rounds) {
       source: 'history',
     }));
 
+  const riskSt = riskState.readRiskState(root);
+  const ci = riskState.circuitInfo(root);
+
   return {
     generatedAt: now,
     engine: (cfg.engine && cfg.engine.name) || 'playwright',
     stats: stats || null,
     totals: aggregateRounds(rounds || []),
     rounds: (rounds || []).slice(-24),
+    risk: {
+      status: ci.open ? 'circuit' : 'normal',
+      circuitUntil: ci.state.circuitUntil || null,
+      circuitLeftMinutes: ci.open ? Math.ceil(ci.leftMs / 60000) : 0,
+      reason: ci.state.reason || '',
+      backoff: riskSt.taskBackoff || {},
+    },
     alerts: readAlerts(root),
     tasks: (cfg.tasks || []).map(t => ({
       id: t.id, label: t.label || t.id, enabled: !!t.enabled,
@@ -168,7 +180,7 @@ async function generateReport(root, cfg, stats, roundItems) {
 
 /** 手动刷新（npm run report）：无本轮数据，仅呈现历史 */
 async function generateReportStandalone() {
-  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+  const cfg = loadConfig(ROOT, log);
   return generateReport(ROOT, cfg, null, null);
 }
 

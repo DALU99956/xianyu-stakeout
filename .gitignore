@@ -8,6 +8,8 @@ config.json
 
 # 旧版产物
 probe-report.json
+# 桌面启动器备份（含本机绝对路径，不入库）
+legacy/desktop-launchers/
 
 # 依赖
 node_modules/

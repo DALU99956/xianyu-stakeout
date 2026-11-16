@@ -121,10 +121,11 @@ function buildCsv() {
 /* ============ 配置读写（默认值合并 + 原子写） ============ */
 
 const DEFAULTS = {
-  engine: { name: 'playwright', headless: false, channel: 'chrome', userDataDir: 'user-data' },
+  engine: { name: 'playwright', headless: false, channel: 'chrome', userDataDir: 'user-data', locale: 'zh-CN', timezoneId: 'Asia/Shanghai' },
   global: {
     intervalMinutes: 30, minIntervalMinutes: 15,
-    randomDelayMs: [1000, 3000], maxPages: 3, toastOnError: true, pageSettleMs: 2500,
+    randomDelayMs: [2000, 4000], keywordDelayMs: [5000, 9000], intervalJitter: 0.15,
+    maxPages: 3, toastOnError: true, pageSettleMs: 2500,
     minPrice: 10,
     excludeKeywords: ['租赁', '出租', '租借', '起拍', '租用'],
     fakeGoodsBlacklist: [
@@ -152,7 +153,10 @@ const DEFAULTS = {
     successTextHints: ['我的', '消息', '发布'],
     wallTextHints: ['扫码登录', '登录后即可', '请登录', '登录闲鱼', '立即登录', '登录后可以更懂你'],
   },
-  risk: { sliderHints: ['滑块', '拖动滑块', '安全验证', '验证码'], zeroItemsThreshold: 2 },
+  risk: {
+    sliderHints: ['滑块', '拖动滑块', '安全验证', '验证码', '异常访问', '操作频繁', '环境异常'],
+    zeroItemsThreshold: 2, captchaCooldownMinutes: 120, backoffThreshold: 3, backoffMaxMinutes: 240,
+  },
   notify: { usePowerShellToast: true, fallbackMsgExe: false },
   sellerCheck: {
     enabled: true,
@@ -164,6 +168,12 @@ const DEFAULTS = {
 };
 
 function readConfig() {
+  if (!fs.existsSync(CONFIG_FILE)) {
+    // 开源用户首次运行：没有 config.json 时按示例初始化，避免直接崩
+    const ex = path.join(ROOT, 'config.example.json');
+    if (!fs.existsSync(ex)) throw new Error('缺少 config.json 与 config.example.json');
+    fs.copyFileSync(ex, CONFIG_FILE);
+  }
   const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
   // 深合并默认值（tasks 不合并，完全以文件为准）
   return {
@@ -350,6 +360,21 @@ async function handler(req, res) {
       const st = monitorState();
       const dash = readJsonFile(STATUS_JSON);
       const heartbeat = readJsonFile(path.join(ROOT, 'data', 'heartbeat.json'));
+      // 风控状态必须实时读（熔断时 monitor 不跑，status.json 是上一轮的旧数据）
+      const liveRisk = (() => {
+        const st = readJsonFile(path.join(ROOT, 'data', 'risk-state.json'));
+        if (!st) return (dash && dash.risk) || null;
+        const untilMs = st.circuitUntil ? new Date(st.circuitUntil).getTime() : 0;
+        const leftMs = untilMs - Date.now();
+        const open = st.status === 'circuit' && leftMs > 0;
+        return {
+          status: open ? 'circuit' : 'normal',
+          circuitUntil: st.circuitUntil || null,
+          circuitLeftMinutes: open ? Math.ceil(leftMs / 60000) : 0,
+          reason: st.reason || '',
+          backoff: st.taskBackoff || {},
+        };
+      })();
       return sendJson(res, 200, {
         app: 'xianyu-stakeout-ui',
         ...st,
@@ -358,11 +383,13 @@ async function handler(req, res) {
         dashboardReady: fs.existsSync(DASHBOARD_FILE),
         autostart: autostartState(),
         heartbeat: st.running ? heartbeat : null,
+        risk: liveRisk,
         dash: dash ? {
           generatedAt: dash.generatedAt,
           engine: dash.engine,
           stats: dash.stats || null,
           totals: dash.totals || null,
+          risk: liveRisk,
           rounds: (dash.rounds || []).slice(-18),
           alerts: dash.alerts || [],
           items: (dash.items || []).slice(0, 60),

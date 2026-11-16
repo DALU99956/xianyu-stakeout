@@ -17,21 +17,36 @@ import path from 'node:path';
 import { runOnce } from './core/monitor.js';
 import { makeLogger } from './core/logger.js';
 import { sleep, randomBetween } from './core/util.js';
+import * as riskState from './core/risk-state.js';
+import { loadConfig } from './core/load-config.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
 const log = makeLogger(ROOT);
+const cfg = loadConfig(ROOT, log);
 
 const g = cfg.global || {};
+const riskCfg = cfg.risk || {};
 const enabledTasks = (cfg.tasks || []).filter(t => t.enabled && t.type === 'keyword');
 
-/** 任务独立间隔（分钟）→ 毫秒；task.intervalMinutes 优先，抖动下限同样支持任务级覆盖 */
+/** 任务的基础间隔（分钟）：任务级优先于全局 */
+function baseIntervalMinutes(task) {
+  return task.intervalMinutes ?? g.intervalMinutes ?? 30;
+}
+
+/**
+ * 下一次间隔 = 基础间隔 × 退避倍数 × (1 ± intervalJitter)
+ * - 抖动：默认 ±15%（拟人化，避免"每 30 分钟整"这种机器节律）
+ * - 下限：minIntervalMinutes（任务级优先）
+ * - 上限：backoffMaxMinutes（默认 4 小时），退避翻倍不会无限增长
+ */
 function nextDelayMs(task) {
-  const lo0 = task.minIntervalMinutes ?? g.minIntervalMinutes ?? 15;
-  const hi0 = task.intervalMinutes ?? g.intervalMinutes ?? 30;
-  const lo = Math.min(lo0, hi0);
-  const hi = Math.max(lo0, hi0);
-  return randomBetween([lo * 60000, hi * 60000]);
+  const base = baseIntervalMinutes(task);
+  const jitter = Number(g.intervalJitter ?? 0.15);
+  const mult = riskState.multiplierOf(ROOT, task.id);
+  let minutes = base * mult * (1 + (Math.random() * 2 - 1) * jitter);
+  const floorMin = task.minIntervalMinutes ?? g.minIntervalMinutes ?? 15;
+  minutes = Math.max(floorMin, Math.min(riskCfg.backoffMaxMinutes || 240, minutes));
+  return Math.round(minutes * 60000);
 }
 
 let stopping = false;
@@ -75,19 +90,6 @@ function releaseLock() {
   clearBeat();
 }
 
-if (!acquireLock()) {
-  // 注意：这里不用 process.exit(0)——非 TTY 下 stdout 异步缓冲会被 exit 丢弃，
-  // 提示信息看不到；走正常结束流程让缓冲落盘
-  log.e('另一个闲鱼盯梢后台进程已在运行（data/watch.lock），本次启动退出。');
-  log.i('如需重启：先运行 scripts/stop-background.bat 停掉旧进程。');
-} else {
-  process.on('exit', releaseLock);
-  loop().catch(e => {
-    log.e('调度器 fatal', e);
-    process.exitCode = 1;
-  });
-}
-
 /* ---- 心跳：让控制台能区分"进程活着"和"真的在工作" ---- */
 const HEARTBEAT_FILE = path.join(ROOT, 'data', 'heartbeat.json');
 function beat(extra) {
@@ -99,6 +101,19 @@ function beat(extra) {
 }
 function clearBeat() {
   try { fs.rmSync(HEARTBEAT_FILE, { force: true }); } catch (_) {}
+}
+
+if (!acquireLock()) {
+  // 注意：这里不用 process.exit(0)——非 TTY 下 stdout 异步缓冲会被 exit 丢弃，
+  // 提示信息看不到；走正常结束流程让缓冲落盘
+  log.e('另一个闲鱼盯梢后台进程已在运行（data/watch.lock），本次启动退出。');
+  log.i('如需重启：先运行 scripts/stop-background.bat 停掉旧进程。');
+} else {
+  process.on('exit', releaseLock);
+  loop().catch(e => {
+    log.e('调度器 fatal', e);
+    process.exitCode = 1;
+  });
 }
 
 /** 可中断的等待：每秒醒一次检查 stopping，顺带每分钟打一次心跳 */
@@ -121,9 +136,11 @@ async function loop() {
   }
 
   log.i('调度器启动：关闭本终端或 Ctrl+C 退出');
+  const jitterPct = Math.round(Number(g.intervalJitter ?? 0.15) * 100);
   for (const t of enabledTasks) {
-    const d = nextDelayMs(t);
-    log.i(`  任务[${t.label || t.id}] 关键词=${(t.keywords || []).join('/')} 间隔≈${Math.round(d / 60000)} 分钟`);
+    const mult = riskState.multiplierOf(ROOT, t.id);
+    log.i(`  任务[${t.label || t.id}] 关键词=${(t.keywords || []).join('/')} 基础间隔 ${baseIntervalMinutes(t)} 分钟` +
+      `${mult > 1 ? ` ×退避 ${mult}` : ''}（±${jitterPct}% 抖动，页间 ${(g.randomDelayMs || [2000, 4000]).map(x => x / 1000).join('-')} 秒）`);
   }
 
   // nextRunAt: id -> 下一次应扫时间戳（首轮全部立即执行）
@@ -132,6 +149,18 @@ async function loop() {
   beat({ phase: 'idle', round });
 
   while (!stopping) {
+    // 熔断闸门：熔断期间不扫描，只等解封（每 5 分钟复查，用户中途处理完可提前恢复）
+    const ci = riskState.circuitInfo(ROOT);
+    if (ci.open) {
+      const until = new Date(ci.state.circuitUntil).getTime();
+      for (const t of enabledTasks) nextRunAt.set(t.id, Math.max(nextRunAt.get(t.id) || 0, until));
+      const mins = Math.max(1, Math.ceil(ci.leftMs / 60000));
+      log.e(`🛑 风控熔断中：剩余 ${mins} 分钟，跳过扫描（${String(ci.state.reason || '').slice(0, 50)}）`);
+      beat({ phase: 'circuit', round, circuitUntil: ci.state.circuitUntil });
+      await interruptibleSleep(Math.min(5 * 60000, Math.max(30000, ci.leftMs)));
+      continue;
+    }
+
     const now = Date.now();
     const due = enabledTasks.filter(t => (nextRunAt.get(t.id) || 0) <= now);
 
@@ -139,11 +168,33 @@ async function loop() {
       round += 1;
       log.i(`[调度] 第 ${round} 轮：到期任务 [${due.map(t => t.label || t.id).join(', ')}]`);
       beat({ phase: 'scanning', round });
+      let stats = null;
       try {
-        await runOnce(due.map(t => t.id));
+        stats = await runOnce(due.map(t => t.id));
         log.i(`[调度] 第 ${round} 轮完成`);
       } catch (e) {
         log.e(`[调度] 第 ${round} 轮异常（不影响后续轮次）`, e);
+      }
+      const circuit = !!(stats && stats.circuit);
+
+      // 退避记账：熔断轮次不计入（那是被主动暂停，不是"没抓到"）
+      if (!circuit) {
+        const threshold = riskCfg.backoffThreshold || 3;
+        const maxMin = riskCfg.backoffMaxMinutes || 240;
+        for (const t of due) {
+          const failed = !stats || (stats.errors || 0) > 0 || (stats.hits || 0) === 0;
+          const cap = Math.max(1, Math.floor(maxMin / baseIntervalMinutes(t)));
+          const r = riskState.recordResult(ROOT, t.id, !failed, { threshold, maxMultiplier: cap });
+          if (failed) {
+            if (r.escalated) {
+              log.w(`[退避] [${t.label || t.id}] 连续 ${threshold} 轮无命中/报错 → 间隔翻倍 ×${r.multiplier}（下次约 ${Math.round(baseIntervalMinutes(t) * r.multiplier)} 分钟）`);
+            } else {
+              log.i(`[退避] [${t.label || t.id}] 本轮无命中（连续 ${r.fails}/${threshold}）`);
+            }
+          } else if (r.multiplier === 1) {
+            log.i(`[退避] [${t.label || t.id}] 本轮成功，退避已复位`);
+          }
+        }
       }
       beat({ phase: 'idle', round });
       // 排下一次（无论本轮成败都重排，避免异常任务被无限重试打爆）

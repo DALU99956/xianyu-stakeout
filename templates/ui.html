@@ -287,7 +287,11 @@ function renderStatus(s) {
   } else if (hb && hb.at) {
     const staleMs = Date.now() - new Date(hb.at).getTime();
     const limitMs = hb.phase === 'scanning' ? 15 * 60000 : 4 * 60000;
-    if (staleMs > limitMs) {
+    if (hb.phase === 'circuit') {
+      const left = (s.risk && s.risk.circuitLeftMinutes) || Math.max(1, Math.round((new Date(hb.circuitUntil).getTime() - Date.now()) / 60000));
+      $('run-sub').textContent = `🛑 风控熔断中 · 剩余 ${left} 分钟，到点自动恢复`;
+      $('run-sub').className = 'text-xs text-rose-400 font-semibold';
+    } else if (staleMs > limitMs) {
       $('run-sub').textContent = `⚠️ 心跳停滞 ${Math.round(staleMs / 60000)} 分钟，进程可能卡住`;
       $('run-sub').className = 'text-xs text-amber-400 font-semibold';
     } else {
@@ -326,7 +330,8 @@ function renderStatus(s) {
   $('k-total-hits-sub').textContent = tot ? `个人 ${tot.hitsPersonal || 0} 个` : '—';
 
   renderFunnel(st);
-  renderRisk(d);
+  // 实时风控优先（熔断时 monitor 不跑，status.json 是旧数据）
+  renderRisk(d ? { ...d, risk: s.risk || d.risk } : { risk: s.risk, alerts: [], rounds: [] });
   renderItems(d && d.items, st);
   renderTrend(d && d.rounds);
 }
@@ -371,9 +376,11 @@ function renderRisk(d) {
   const recent = rounds.slice(-5);
   const sliderAlerts = alerts.filter(a => a.type === 'risk');
   const loginAlerts = alerts.filter(a => a.type === 'login');
+  const risk = (d && d.risk) || { status: 'normal' };
 
   let level = 'ok';
-  if (sliderAlerts.length) level = 'bad';
+  if (risk.status === 'circuit') level = 'circuit';
+  else if (sliderAlerts.length) level = 'bad';
   else if (loginAlerts.length) level = 'login';
   else if (recent.filter(r => (r.fetched || 0) === 0).length >= 2) level = 'warn';
   else if (recent.some(r => (r.errors || 0) > 0)) level = 'warn';
@@ -383,6 +390,12 @@ function renderRisk(d) {
       card: 'border-emerald-500/25 bg-emerald-500/[0.04]',
       title: 'text-emerald-400', badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
       label: '正常', t: '健康', hint: '最近几轮抓取正常，没有触发滑块或安全验证。',
+    },
+    circuit: {
+      card: 'border-rose-500/50 bg-rose-500/[0.09]',
+      title: 'text-rose-400', badge: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+      label: '熔断中', t: `熔断 · 剩 ${risk.circuitLeftMinutes || 0} 分钟`,
+      hint: `${risk.reason || '检测到验证码/安全验证'}。账号可能被重点标记，系统已暂停扫描（不会自动过验证），到点自动恢复；也可人工到浏览器处理。`,
     },
     login: {
       card: 'border-amber-500/35 bg-amber-500/[0.06]',
@@ -400,6 +413,12 @@ function renderRisk(d) {
       label: '拦截', t: '风控拦截', hint: '检测到滑块/安全验证：请到弹出的浏览器窗口人工完成验证，完成后下一轮会自动恢复。',
     },
   }[level];
+
+  // 退避中的任务也点出来（不影响主状态灯）
+  const backoff = Object.entries((risk && risk.backoff) || {}).filter(([, v]) => (v.multiplier || 1) > 1);
+  if (backoff.length && level !== 'circuit') {
+    conf.hint += ` 当前退避中：${backoff.map(([id, v]) => `${id} ×${v.multiplier}`).join('、')}（连续无结果自动拉长间隔，命中后复位）。`;
+  }
 
   card.className = 'rounded-2xl border p-5 ' + conf.card;
   $('risk-title').className = 'text-2xl font-bold mb-1 ' + conf.title;

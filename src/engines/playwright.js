@@ -73,7 +73,15 @@ export class PlaywrightAdapter extends EngineBase {
   async openSpace() {
     const chromium = await loadChromium(this.log);
     fs.mkdirSync(this.userDataDir, { recursive: true });
-    const opts = { headless: this.headless, viewport: null };
+    const eng = this.cfg.engine || {};
+    const opts = {
+      headless: this.headless,
+      viewport: null,
+      // 指纹一致性：locale / 时区固定，绝不随机切换。
+      // （指纹在轮次之间跳变本身就是异常信号，反而更容易被标记。）
+      locale: eng.locale || 'zh-CN',
+      timezoneId: eng.timezoneId || 'Asia/Shanghai',
+    };
 
     // 浏览器通道降级链：chrome（最佳指纹）→ msedge（Windows 自带）→ 内置 Chromium
     const attempts = [];
@@ -289,6 +297,43 @@ export class PlaywrightAdapter extends EngineBase {
     const slider = sliderHints.find(h => text.includes(h));
     if (slider) return { ok: false, reason: `检测到风控验证（关键词「${slider}」）` };
     return { ok: true };
+  }
+
+  /**
+   * 验证码 / 风控页检测（与登录墙判定分离）。
+   *
+   * 只做「识别 + 上报暂停」，绝不尝试自动过验证——自动解题是账号被重点标记最快的方式。
+   * 返回 { kind: 'selector'|'text', detail } 或 null。
+   */
+  async detectCaptcha() {
+    try {
+      return await this.page.evaluate(() => {
+        // ① 结构信号优先（误报率最低）：滑块容器 / 验证 iframe
+        const sels = [
+          '#nc_1_wrapper', '.nc-container', '.nc_scale', '#nocaptcha',
+          'iframe[src*="captcha"]', 'iframe[src*="punish"]',
+          '[class*="captcha"]', '[class*="slider-verify"]', '[id*="captcha"]',
+        ];
+        for (const s of sels) {
+          const el = document.querySelector(s);
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return { kind: 'selector', detail: s };
+        }
+        // ② 文本信号兜底：只认强提示语，避免商品描述里的"验证码"造成误判
+        const t = document.body ? document.body.innerText || '' : '';
+        const hints = [
+          '拖动滑块', '滑动验证', '请完成验证', '完成安全验证',
+          '异常访问', '操作过于频繁', '操作频繁', '环境异常', '访问受限',
+        ];
+        for (const h of hints) {
+          if (t.includes(h)) return { kind: 'text', detail: h };
+        }
+        return null;
+      });
+    } catch (_) {
+      return null; // 检测失败不阻塞主流程（还有"连续 0 商品"兜底信号）
+    }
   }
 
   async isLoggedIn() {

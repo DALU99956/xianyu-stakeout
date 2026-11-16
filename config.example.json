@@ -1,0 +1,175 @@
+{
+  "engine": {
+    "name": "playwright",
+    "headless": false,
+    "channel": "chrome",
+    "userDataDir": "user-data",
+    "locale": "zh-CN",
+    "timezoneId": "Asia/Shanghai"
+  },
+  "global": {
+    "intervalMinutes": 30,
+    "minIntervalMinutes": 15,
+    "randomDelayMs": [
+      2000,
+      4000
+    ],
+    "maxPages": 3,
+    "toastOnError": true,
+    "pageSettleMs": 2500,
+    "minPrice": 10,
+    "excludeKeywords": [
+      "租赁",
+      "出租",
+      "租借",
+      "起拍",
+      "租用"
+    ],
+    "fakeGoodsBlacklist": [
+      "不需要拍下",
+      "无需拍下",
+      "不用拍下",
+      "不要直接拍",
+      "直接拍不发",
+      "非代购",
+      "本店不发货",
+      "拍下不发货",
+      "优惠券",
+      "领券",
+      "领卷",
+      "券后",
+      "代金券",
+      "补贴券",
+      "高价回收",
+      "专业回收",
+      "长期回收",
+      "上门回收",
+      "回收闲置",
+      "收闲置",
+      "高价收"
+    ],
+    "keywordDelayMs": [
+      5000,
+      9000
+    ],
+    "intervalJitter": 0.15
+  },
+  "site": {
+    "homeUrl": "https://www.goofish.com",
+    "searchUrlTemplate": "https://www.goofish.com/search?q={keyword}&page={page}",
+    "itemUrlTemplate": "https://www.goofish.com/item?id={itemId}"
+  },
+  "extract": {
+    "api": {
+      "enabled": true,
+      "urlPattern": "idlemtopsearch"
+    },
+    "priceRegex": "(?:¥|￥|￥|价格\\s*)\\s*([0-9]+(?:\\.[0-9]{1,2})?)",
+    "itemIdRegex": "[?&]id=([0-9]+)",
+    "urlRegex": "https?://[^\\s\"'<>]+",
+    "titleMinLength": 6,
+    "titleMaxLength": 160,
+    "blockWindowSize": 320,
+    "domAnchorHrefRegex": "id=[0-9]+",
+    "titleNoiseWords": [
+      "包邮",
+      "秒杀",
+      "闲鱼",
+      "猜你喜欢",
+      "广告",
+      "浏览",
+      "人想要",
+      "回复超快"
+    ]
+  },
+  "login": {
+    "waitMinutes": 5,
+    "pollIntervalMs": 5000,
+    "successTextHints": [
+      "我的",
+      "消息",
+      "发布"
+    ],
+    "wallTextHints": [
+      "扫码登录",
+      "登录后即可",
+      "请登录",
+      "登录闲鱼",
+      "立即登录",
+      "登录后可以更懂你"
+    ]
+  },
+  "risk": {
+    "sliderHints": [
+      "滑块",
+      "拖动滑块",
+      "安全验证",
+      "验证码",
+      "异常访问",
+      "操作频繁",
+      "操作过于频繁",
+      "环境异常",
+      "访问受限"
+    ],
+    "zeroItemsThreshold": 2,
+    "captchaCooldownMinutes": 120,
+    "backoffThreshold": 3,
+    "backoffMaxMinutes": 240
+  },
+  "notify": {
+    "usePowerShellToast": true,
+    "fallbackMsgExe": false
+  },
+  "sellerCheck": {
+    "enabled": true,
+    "nicknameBlacklist": [
+      "店",
+      "电脑",
+      "数码",
+      "专业",
+      "科技",
+      "工作室",
+      "批发",
+      "严选",
+      "优品",
+      "回收",
+      "官方",
+      "自营",
+      "优惠分享",
+      "优惠",
+      "特价",
+      "折扣"
+    ],
+    "maxSameItemCount": 3,
+    "maxSellerCheckPerRound": 5,
+    "checkDelayMs": [
+      2000,
+      5000
+    ],
+    "sellerLinkRegex": "personal|shop|user",
+    "onCheckFail": "notify"
+  },
+  "tasks": [
+    {
+      "id": "task-example-1",
+      "type": "keyword",
+      "label": "示例：Mac mini 24G 捡漏",
+      "enabled": true,
+      "keywords": [
+        "mac mini m6"
+      ],
+      "minPrice": 4000,
+      "maxPrice": 8000,
+      "mustInclude": [
+        "24G",
+        "24GB"
+      ],
+      "mustExclude": [
+        "16G",
+        "16GB"
+      ],
+      "pages": 3,
+      "notifyDesktop": true
+    }
+  ]
+}

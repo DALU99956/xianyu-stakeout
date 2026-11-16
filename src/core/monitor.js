@@ -21,11 +21,13 @@ import { matchesSpec, relevanceRatio } from './filters.js';
 import * as dedupe from './dedupe.js';
 import { parseSnapshot } from '../extract/snapshot-parser.js';
 import { generateReport } from '../report.js';
+import * as riskState from './risk-state.js';
+import { loadConfig } from './load-config.js';
 import * as desktop from '../notify/index.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
-const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
 const log = makeLogger(ROOT);
+const cfg = loadConfig(ROOT, log);
 
 function summarizeItem(it) {
   return `¥${it.price} ${it.title}`.slice(0, 80);
@@ -135,17 +137,32 @@ async function runRound(adapter, taskIds) {
 
   const roundAlerts = []; // 本轮告警（风控/登录墙），收轮时写入 data/alerts.json 供看板展示
 
+  const stats = { pages: 0, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0, filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredSpecInc: 0, filteredSpecExc: 0, filteredFake: 0, sources: {} };
+  let resultsProveLoggedIn = false; // 本轮抓到相关商品 → 开轮时的"登录墙"判定属误报，收轮时撤销
+
   // 1. 登录态/风控检查（打开首页 → 关键词判定）
   await adapter.gotoHome();
   const state = await adapter.checkLoginState();
   if (!state.ok) {
     const kind = isRiskReason(state.reason) ? 'risk' : 'login';
-    log.e(`⚠️⚠️⚠️  需要人工介入（${kind === 'risk' ? '【风控拦截】请前往浏览器完成滑块/验证码' : '【登录失效】请前往浏览器重新扫码'}）`);
+
+    // 风控（滑块/验证码/异常访问）：立即熔断 2 小时，不再"等 5 分钟人工"
+    // —— 停留在一个被标记的页面上反复重试，是账号被加重处罚最快的方式。
+    if (kind === 'risk') {
+      const cooldown = (cfg.risk && cfg.risk.captchaCooldownMinutes) || 120;
+      const reason = `${state.reason}｜账号可能被重点标记，已暂停扫描 ${cooldown} 分钟；请人工到浏览器窗口处理，勿用脚本自动过验证`;
+      riskState.openCircuit(ROOT, cooldown, reason);
+      log.e(`🛑 风控熔断：${reason}`);
+      roundAlerts.push({ type: 'risk', reason, at: new Date().toISOString() });
+      writeAlerts(roundAlerts);
+      await desktop.toast('闲鱼盯梢：🛑 风控熔断', [`已暂停扫描 ${cooldown} 分钟`, '请人工到浏览器窗口完成验证'], cfg.notify);
+      stats.circuit = true;
+      return stats;
+    }
+
+    log.e(`⚠️⚠️⚠️  需要人工介入（【登录失效】请前往浏览器重新扫码）`);
     log.e(`⚠️ 原因: ${state.reason}`);
-    await desktop.toast(
-      kind === 'risk' ? '闲鱼盯梢：⚠️ 风控拦截，请人工处理' : '闲鱼盯梢：需要人工介入',
-      [state.reason, '请在浏览器窗口完成滑块/验证码或扫码登录'], cfg.notify
-    );
+    await desktop.toast('闲鱼盯梢：需要人工介入', [state.reason, '请在浏览器窗口完成扫码登录'], cfg.notify);
     roundAlerts.push({ type: kind, reason: state.reason, at: new Date().toISOString() });
     const headless = !!(cfg.engine && cfg.engine.headless);
     const recovered = headless ? false : await waitForLogin(adapter);
@@ -154,12 +171,10 @@ async function runRound(adapter, taskIds) {
       try { await generateReport(ROOT, cfg, null, []); } catch (_) {}
       log.w('登录态未恢复，本轮结束（exit 2）');
       process.exitCode = 2;
-      return;
+      return stats;
     }
   }
 
-  const stats = { pages: 0, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0, filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredSpecInc: 0, filteredSpecExc: 0, filteredFake: 0, sources: {} };
-  let resultsProveLoggedIn = false; // 本轮抓到相关商品 → 开轮时的"登录墙"判定属误报，收轮时撤销
   const seen = dedupe.loadSeen(ROOT);
   const keywordTasks = cfg.tasks.filter(t => t.enabled && t.type === 'keyword')
     .filter(t => !taskIds || taskIds.includes(t.id));
@@ -179,19 +194,47 @@ async function runRound(adapter, taskIds) {
   const minPriceGlobal = cfg.global.minPrice ?? 0;
   const excludeWords = cfg.global.excludeKeywords || [];
 
+  let kwIndex = 0;
+  let circuitTripped = false;
+
   for (const [kw, tasks] of kwGroups) {
+    if (circuitTripped) break;
+
+    // 关键词之间至少 5 秒随机间隔（同关键词的多任务已合并成一次扫描，此处只管词间节奏）
+    if (kwIndex > 0) {
+      const gap = randomBetween(cfg.global.keywordDelayMs || [5000, 9000]);
+      log.i(`关键词切换：等待 ${(gap / 1000).toFixed(1)} 秒（拟人节奏）`);
+      await sleep(gap);
+    }
+    kwIndex += 1;
+
     const maxPages = Math.min(Math.max(...tasks.map(t => t.pages || 0), cfg.global.maxPages || 2), 3); // 风控：最多 3 页
     const scanned = [];
     const scannedIds = new Set();
 
     for (let page = 1; page <= maxPages; page++) {
-      await sleep(randomBetween(cfg.global.randomDelayMs)); // 页面间拟人随机延迟
+      await sleep(randomBetween(cfg.global.randomDelayMs || [2000, 4000])); // 页间 2-4 秒拟人延迟
       try {
         if (page === 1) {
           await adapter.gotoSearch([kw], 1);
         } else {
           const nav = await adapter.gotoNextPage();
           if (!nav.ok) { log.i(`kw=${kw} 第 ${page} 页不可达（${nav.reason}），本关键词结束`); break; }
+        }
+
+        // 风控熔断检查：导航后先确认没被拦在验证页上，再谈提取
+        const cap = await adapter.detectCaptcha();
+        if (cap) {
+          const cooldown = (cfg.risk && cfg.risk.captchaCooldownMinutes) || 120;
+          const reason = `「${kw}」第 ${page} 页检测到验证码/安全验证（${cap.detail}）｜账号可能被重点标记，已暂停扫描 ${cooldown} 分钟；请人工到浏览器窗口处理，勿用脚本自动过验证`;
+          riskState.openCircuit(ROOT, cooldown, reason);
+          log.e(`🛑 风控熔断：${reason}`);
+          roundAlerts.push({ type: 'risk', reason, at: new Date().toISOString() });
+          writeAlerts(roundAlerts); // 立即落盘：哪怕进程随后被杀，熔断状态也留得住
+          await desktop.toast('闲鱼盯梢：🛑 风控熔断', [`已暂停扫描 ${cooldown} 分钟`, '请人工到浏览器窗口完成验证'], cfg.notify);
+          circuitTripped = true;
+          stats.circuit = true;
+          break;
         }
 
         // 三级降级提取（mtop API 拦截 → DOM 结构化 → 文本兜底），引擎内部实现
@@ -302,6 +345,7 @@ async function runRound(adapter, taskIds) {
   // ===== 第三阶段：逐任务去重 → 卖家审查漏斗 → 桌面通知 =====
   const roundItems = []; // 本轮通过规格的商品（含被卖家审查拦下的），喂给看板与命中归档
   for (const task of keywordTasks) {
+    if (stats.circuit) break; // 已熔断：不再继续卖家审查，避免继续制造访问
     const allHits = perTaskHits.get(task);
     const tag = task.label || task.id;
 
