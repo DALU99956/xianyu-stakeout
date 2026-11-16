@@ -90,6 +90,17 @@ npm run watch
 2. **双击 `setup.bat`** → 终端问答配置监控目标（全程回车可用默认值）
 3. **双击 `scripts\start-background.vbs`** → 完事！没有任何黑框框，它已在后台静默运行
 
+**或者：网页控制台（完全零命令行）**
+
+双击 `scripts\start-ui.vbs` → 默认浏览器自动打开 `http://localhost:3000` → 在网页上点点鼠标完成一切：
+
+- **任务管理**：填表单添加任务（关键词/价格/必含词/排除词/独立间隔），卡片式增删改、一键启停单个任务
+- **挂机控制**：显眼的「启动挂机 / 停止挂机」大按钮，实时状态徽标
+- **实时日志**：页面内直接看最新 40 行日志，每 3 秒自动刷新
+- **看板直达**：一键打开监控看板，不用翻文件夹
+
+关闭网页**不会**停止后台扫描（它是独立进程）；网页上有明确的「停止挂机」按钮。控制台只监听 `127.0.0.1`，不暴露局域网。
+
 **可选加分项：**
 
 | 脚本 | 双击效果 |
@@ -111,6 +122,7 @@ npm run watch
 | `npm run watch` | 进程内定时循环监控（跨平台，无需系统计划任务） |
 | `npm run report` | 手动刷新看板 |
 | `npm run smoke` | 引擎冒烟测试（排查"抓不到"时先用这个） |
+| `npm run ui` | 启动本地网页控制台（等价于双击 `scripts\start-ui.vbs`） |
 | `npm test` | 单元测试（25 个用例：规格匹配边界 / 提取层解析），CI 每次 push 自动跑 |
 | `node bin/cli.js <cmd>` | 等价的统一 CLI 入口 |
 
@@ -139,6 +151,7 @@ src/
 ├── extract/     api-extract.js mtop深度扫描 · snippets.js 浏览器内脚本 · snapshot-parser.js 兜底
 ├── notify/      index.js 平台分发 · windows(Toast) · macos(osascript) · linux(notify-send)
 ├── scheduler.js 进程内调度循环
+├── ui-server.js 本地网页控制台（零依赖）
 ├── setup-wizard.js  配置向导
 └── report.js    看板生成
 templates/status.html  看板模板

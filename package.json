@@ -16,6 +16,7 @@
     "watch": "node bin/cli.js watch",
     "report": "node bin/cli.js report",
     "smoke": "node bin/cli.js smoke",
+    "ui": "node src/ui-server.js",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {

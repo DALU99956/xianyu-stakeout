@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>闲鱼盯梢 · 控制台</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: #0b0f14; }
+  ::-webkit-scrollbar-thumb { background: #1f2937; border-radius: 5px; }
+  input { color-scheme: dark; }
+</style>
+</head>
+<body class="bg-[#0b0f14] text-slate-200 min-h-screen">
+
+<header class="border-b border-slate-800/80 bg-[#0d1219]/90 sticky top-0 backdrop-blur z-10">
+  <div class="max-w-6xl mx-auto px-6 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-lg">🛰️</div>
+      <div>
+        <h1 class="text-lg font-bold text-slate-100 leading-tight">闲鱼盯梢 · 控制台</h1>
+        <p class="text-xs text-slate-500">本地网页 · 关闭此页面不影响后台运行</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-3">
+      <span id="badge" class="text-sm px-3 py-1 rounded-full border"></span>
+      <button onclick="window.open('/dashboard')" class="text-sm px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">📊 打开看板</button>
+    </div>
+  </div>
+</header>
+
+<main class="max-w-6xl mx-auto px-6 py-6 space-y-8">
+
+  <!-- 提示条 -->
+  <div id="toast" class="hidden rounded-xl border px-4 py-3 text-sm"></div>
+
+  <!-- 控制区 -->
+  <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
+    <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">后台挂机</h2>
+    <div class="flex items-center gap-4 flex-wrap">
+      <button id="btn-start" onclick="api('start')" class="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-base disabled:opacity-40 disabled:cursor-not-allowed">▶ 启动挂机</button>
+      <button id="btn-stop" onclick="api('stop')" class="px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-base disabled:opacity-40 disabled:cursor-not-allowed">■ 停止挂机</button>
+      <p id="run-info" class="text-sm text-slate-500"></p>
+    </div>
+    <p class="mt-3 text-xs text-slate-500">启动后本页面可以关掉：监控在后台独立运行，命中商品会弹 Windows 桌面通知。首次启动会弹出浏览器窗口——如提示登录，扫码一次即可（之后免登录）。</p>
+  </section>
+
+  <!-- 任务列表 -->
+  <section>
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider">监控任务</h2>
+      <span id="task-count" class="text-xs text-slate-500"></span>
+    </div>
+    <div id="tasks" class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4"></div>
+  </section>
+
+  <!-- 添加任务 -->
+  <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
+    <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">➕ 添加 / 修改任务</h2>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 text-sm">
+      <label class="block">任务名 <input id="f-label" placeholder="如：Mac mini 24G捡漏" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">搜索关键词（多个用逗号分隔） <input id="f-keywords" placeholder="mac mini m6, iphone 17 充电头" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">最低价 ¥ <input id="f-min" type="number" placeholder="留空=不限" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">最高价 ¥ <input id="f-max" type="number" placeholder="留空=不限" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">必含规格词（空格分隔，如 24G 24GB） <input id="f-inc" placeholder="回车留空=不限规格" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">必排除规格词（如 16G 16+256） <input id="f-exc" placeholder="留空=不排除" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">每轮扫描页数 <input id="f-pages" type="number" value="3" min="1" max="3" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">本任务独立间隔（分钟，留空=用全局） <input id="f-interval" type="number" placeholder="如 15" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+    </div>
+    <div class="mt-4 flex gap-3">
+      <button onclick="addOrUpdateTask()" class="px-5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold">＋ 保存为新任务</button>
+      <button onclick="clearForm()" class="px-5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">清空表单</button>
+      <input type="hidden" id="f-edit-id">
+    </div>
+  </section>
+
+  <!-- 全局设置 -->
+  <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
+    <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">⚙️ 全局设置</h2>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 text-sm">
+      <label class="block">扫描间隔上限（分钟） <input id="g-interval" type="number" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">扫描间隔下限（分钟，抖动用） <input id="g-mininterval" type="number" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">全局最低价 ¥（滤占位商品） <input id="g-minprice" type="number" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">全局排除词（空格分隔，滤租赁等） <input id="g-exc" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+    </div>
+    <label class="mt-4 flex items-center gap-2 text-sm text-slate-300">
+      <input id="g-sellercheck" type="checkbox" class="w-4 h-4 accent-emerald-500">
+      开启卖家背景审查（深挖卖家主页数同类在售，拦截贩子）
+    </label>
+    <button onclick="saveConfig()" class="mt-4 px-5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold">💾 保存全部配置</button>
+  </section>
+
+  <!-- 日志 -->
+  <section class="rounded-2xl border border-slate-800/80 bg-[#0f1621] p-5">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider">实时日志（每 3 秒刷新）</h2>
+      <span id="log-file" class="text-xs text-slate-500"></span>
+    </div>
+    <pre id="logs" class="text-xs leading-relaxed text-slate-400 bg-[#0b0f14] border border-slate-800/60 rounded-lg p-3 h-64 overflow-auto whitespace-pre-wrap"></pre>
+  </section>
+
+  <footer class="text-center text-xs text-slate-600 py-4">xianyu-stakeout · 仅供个人学习研究使用</footer>
+</main>
+
+<script>
+let CFG = null;
+let editingId = null;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const wordsToText = a => (a || []).join(' ');
+
+function toast(msg, kind) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'rounded-xl border px-4 py-3 text-sm ' + (kind === 'error'
+    ? 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+    : kind === 'warn'
+      ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
+      : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300');
+  el.classList.remove('hidden');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.add('hidden'), 6000);
+}
+
+async function api(action) {
+  const r = await fetch('/api/' + action, { method: 'POST' });
+  const j = await r.json();
+  if (j.msg) toast(j.msg, j.ok ? (j.warn ? 'warn' : 'ok') : 'error');
+  refresh();
+  return j;
+}
+
+async function refresh() {
+  const s = await (await fetch('/api/status')).json();
+  const badge = $('badge');
+  if (s.running) {
+    badge.textContent = '🟢 运行中 · PID ' + s.pid;
+    badge.className = 'text-sm px-3 py-1 rounded-full border bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+  } else {
+    badge.textContent = '⚪ 已停止';
+    badge.className = 'text-sm px-3 py-1 rounded-full border bg-slate-800 text-slate-400 border-slate-700';
+  }
+  $('btn-start').disabled = s.running;
+  $('btn-stop').disabled = !s.running;
+  $('run-info').textContent = s.running
+    ? `正在监控 ${s.taskCount}/${s.taskTotal} 个任务（挂机中，可关掉本页面）`
+    : `已启用 ${s.taskCount}/${s.taskTotal} 个任务，当前未挂机`;
+  $('log-file').textContent = s.log.file;
+  const pre = $('logs');
+  const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+  pre.textContent = (s.log.lines || []).join('\n');
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+}
+
+async function loadConfig() {
+  CFG = await (await fetch('/api/config')).json();
+  const g = CFG.global;
+  $('g-interval').value = g.intervalMinutes;
+  $('g-mininterval').value = g.minIntervalMinutes;
+  $('g-minprice').value = g.minPrice;
+  $('g-exc').value = wordsToText(g.excludeKeywords);
+  $('g-sellercheck').checked = !!CFG.sellerCheck.enabled;
+  renderTasks();
+}
+
+function renderTasks() {
+  const box = $('tasks');
+  $('task-count').textContent = `${CFG.tasks.length} 个任务`;
+  box.innerHTML = CFG.tasks.map(t => `
+    <div class="rounded-xl border ${t.enabled ? 'border-slate-800/80' : 'border-slate-800/40 opacity-60'} bg-[#0b0f14] p-4 space-y-2">
+      <div class="flex items-center justify-between">
+        <span class="font-semibold text-slate-200">${esc(t.label)}</span>
+        <div class="flex items-center gap-2 text-xs">
+          <label class="flex items-center gap-1 text-slate-400 cursor-pointer">
+            <input type="checkbox" ${t.enabled ? 'checked' : ''} onchange="toggleTask('${t.id}')" class="w-3.5 h-3.5 accent-emerald-500"> 启用
+          </label>
+          <button onclick="editTask('${t.id}')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">改</button>
+          <button onclick="deleteTask('${t.id}')" class="px-2 py-0.5 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-300">删</button>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-1">${t.keywords.map(k => `<span class="text-xs px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">${esc(k)}</span>`).join('')}</div>
+      <p class="text-xs text-slate-500">¥${t.minPrice ?? '-'} ~ ${t.maxPrice != null ? '¥' + t.maxPrice : '不限'} · ${t.pages ?? 3} 页${t.intervalMinutes ? ' · 每 ' + t.intervalMinutes + ' 分钟一轮' : ''}</p>
+      ${(t.mustInclude || []).length ? `<div class="flex flex-wrap gap-1">${t.mustInclude.map(w => `<span class="text-[11px] px-1 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">${esc(w)}</span>`).join('')}</div>` : ''}
+      ${(t.mustExclude || []).length ? `<div class="flex flex-wrap gap-1">${t.mustExclude.map(w => `<span class="text-[11px] px-1 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20">${esc(w)}</span>`).join('')}</div>` : ''}
+    </div>`).join('') || '<p class="text-sm text-slate-500">还没有任务——在下方表单填写并保存。</p>';
+}
+
+function addOrUpdateTask() {
+  const label = $('f-label').value.trim();
+  const keywords = $('f-keywords').value.split(',').map(s => s.trim()).filter(Boolean);
+  if (!label || !keywords.length) return toast('任务名和关键词不能为空', 'error');
+  const task = {
+    id: editingId || ('task-' + Date.now().toString(36)),
+    type: 'keyword', label, keywords, enabled: true,
+    minPrice: $('f-min').value, maxPrice: $('f-max').value,
+    mustInclude: $('f-inc').value, mustExclude: $('f-exc').value,
+    pages: $('f-pages').value || 3,
+    intervalMinutes: $('f-interval').value,
+    notifyDesktop: true,
+  };
+  if (editingId) {
+    const i = CFG.tasks.findIndex(t => t.id === editingId);
+    if (i >= 0) CFG.tasks[i] = task; else CFG.tasks.push(task);
+  } else {
+    CFG.tasks.push(task);
+  }
+  clearForm(); renderTasks();
+  saveConfig().then(j => { if (j && j.ok) toast('任务已保存' + (editingId ? '（修改）' : ''), 'ok'); });
+}
+
+function editTask(id) {
+  const t = CFG.tasks.find(x => x.id === id);
+  if (!t) return;
+  editingId = id;
+  $('f-edit-id').value = id;
+  $('f-label').value = t.label;
+  $('f-keywords').value = (t.keywords || []).join(', ');
+  $('f-min').value = t.minPrice ?? '';
+  $('f-max').value = t.maxPrice ?? '';
+  $('f-inc').value = wordsToText(t.mustInclude);
+  $('f-exc').value = wordsToText(t.mustExclude);
+  $('f-pages').value = t.pages ?? 3;
+  $('f-interval').value = t.intervalMinutes ?? '';
+  $('f-label').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function deleteTask(id) {
+  if (!confirm('确定删除这个任务？')) return;
+  CFG.tasks = CFG.tasks.filter(t => t.id !== id);
+  renderTasks(); saveConfig().then(j => { if (j && j.ok) toast('任务已删除', 'ok'); });
+}
+
+function toggleTask(id) {
+  const t = CFG.tasks.find(x => x.id === id);
+  if (t) { t.enabled = !t.enabled; renderTasks(); saveConfig(); }
+}
+
+function clearForm() {
+  editingId = null;
+  ['f-label','f-keywords','f-min','f-max','f-inc','f-exc','f-interval'].forEach(id => $(id).value = '');
+  $('f-pages').value = 3;
+}
+
+async function saveConfig() {
+  const body = {
+    global: {
+      intervalMinutes: $('g-interval').value,
+      minIntervalMinutes: $('g-mininterval').value,
+      minPrice: $('g-minprice').value,
+      excludeKeywords: $('g-exc').value,
+    },
+    sellerCheck: { enabled: $('g-sellercheck').checked },
+    tasks: CFG.tasks,
+  };
+  const r = await fetch('/api/config', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (j.warn) toast(j.msg + ' —— ' + j.warn, 'warn');
+  else toast(j.msg || (j.ok ? '已保存' : '保存失败'), j.ok ? 'ok' : 'error');
+  CFG = await (await fetch('/api/config')).json();
+  renderTasks();
+  refresh();
+  return j;
+}
+
+loadConfig().then(refresh);
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>
