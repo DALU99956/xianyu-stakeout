@@ -84,6 +84,7 @@
       <label class="block">扫描间隔下限（分钟，抖动用） <input id="g-mininterval" type="number" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
       <label class="block">全局最低价 ¥（滤占位商品） <input id="g-minprice" type="number" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
       <label class="block">全局排除词（空格分隔，滤租赁等） <input id="g-exc" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block md:col-span-2">🚫 引流/回收特征词（空格分隔，命中商品描述即拦截：优惠券、不需要拍下、非代购、高价回收…） <textarea id="g-fake" rows="2" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></textarea></label>
     </div>
     <label class="mt-4 flex items-center gap-2 text-sm text-slate-300">
       <input id="g-sellercheck" type="checkbox" class="w-4 h-4 accent-emerald-500">
@@ -162,6 +163,7 @@ async function loadConfig() {
   $('g-mininterval').value = g.minIntervalMinutes;
   $('g-minprice').value = g.minPrice;
   $('g-exc').value = wordsToText(g.excludeKeywords);
+  $('g-fake').value = wordsToText(g.fakeGoodsBlacklist);
   $('g-sellercheck').checked = !!CFG.sellerCheck.enabled;
   renderTasks();
 }
@@ -251,6 +253,7 @@ async function saveConfig() {
       minIntervalMinutes: $('g-mininterval').value,
       minPrice: $('g-minprice').value,
       excludeKeywords: $('g-exc').value,
+      fakeGoodsBlacklist: $('g-fake').value,
     },
     sellerCheck: { enabled: $('g-sellercheck').checked },
     tasks: CFG.tasks,

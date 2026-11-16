@@ -167,6 +167,7 @@ if (st) {
     statCard('本轮新品', (DATA.items || []).length, 'text-sky-400'),
     statCard('个人卖家', st.hitsPersonal, 'text-emerald-400'),
     statCard('商家拦截', countMerchant(DATA.items), 'text-rose-400'),
+    statCard('滤优惠券/回收', st.filteredFake ?? 0, 'text-orange-400'),
     statCard('规格拦截', st.filteredSpec ?? 0, 'text-amber-400'),
     statCard('扫描页数', st.pages ?? 0, 'text-slate-300'),
   ].join('');

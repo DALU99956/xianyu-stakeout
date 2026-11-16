@@ -39,7 +39,13 @@ function findPrice(node) {
 }
 
 /**
- * 深度扫描 JSON，返回候选商品 [{itemId, title, price}]（不含 url，由上层补全）
+ * 深度扫描 JSON，返回候选商品 [{itemId, title, price, description, sellerNick}]
+ * （url 由上层补全）
+ *
+ * 关键：闲鱼 pc.search 响应里 exContent.title 是「标题+完整描述」的换行长文本，
+ * exContent.userNickName 是卖家昵称。把它们一并带出，后续的"优惠券引流/回收"
+ * 特征词过滤可以在 API 层零成本完成，不用再进商品详情页。
+ *
  * @param {*} json 任意已解析的 mtop 响应体
  * @param {object} lim { titleMinLength, maxItems, maxDepth }
  */
@@ -51,13 +57,18 @@ function deepScanItems(json, lim) {
   const items = [];
   const seen = new Set();
 
-  const visit = (node, depth) => {
+  // 从当前商品节点的"兄弟上下文"里找 exContent —— 扫描时记录最近的包含 exContent 的节点
+  const visit = (node, depth, ctx) => {
     if (depth > maxDepth || items.length >= maxItems) return;
     if (Array.isArray(node)) {
-      for (const n of node) visit(n, depth + 1);
+      for (const n of node) visit(n, depth + 1, ctx);
       return;
     }
     if (!node || typeof node !== 'object') return;
+
+    // 商品卡片结构：{data:{item:{main:{exContent:{title, userNickName}, detailParams:{...}}}}}}
+    const ownEx = node.exContent && typeof node.exContent === 'object' ? node.exContent : null;
+    const nextCtx = ownEx ? { description: ownEx.title || '', sellerNick: ownEx.userNickName || '' } : ctx;
 
     let id = null;
     for (const k of ID_KEYS) {
@@ -77,16 +88,25 @@ function deepScanItems(json, lim) {
         const price = findPrice(node);
         if (price != null && price > 0) {
           seen.add(id);
-          items.push({ itemId: id, title: title.replace(/\s+/g, ' ').trim().slice(0, 80), price });
+          const fullText = typeof nextCtx.description === 'string' ? nextCtx.description : '';
+          // 标题 = 第一行（描述可能跟在换行后）；完整描述保留供特征词过滤
+          const firstLine = fullText.split('\n')[0] || title;
+          items.push({
+            itemId: id,
+            title: (firstLine.trim().length >= minLen ? firstLine : title).replace(/\s+/g, ' ').trim().slice(0, 120),
+            price,
+            description: fullText.replace(/\s+/g, ' ').trim().slice(0, 500),
+            sellerNick: nextCtx.sellerNick || '',
+          });
           return; // 命中商品节点后不再下钻
         }
       }
     }
 
-    for (const v of Object.values(node)) visit(v, depth + 1);
+    for (const v of Object.values(node)) visit(v, depth + 1, nextCtx);
   };
 
-  visit(json, 0);
+  visit(json, 0, { description: '', sellerNick: '' });
   return items;
 }
 

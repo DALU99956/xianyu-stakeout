@@ -45,6 +45,19 @@ function writeAlerts(alerts) {
 const isRiskReason = r => /滑块|验证码|安全验证|风控/.test(r || '');
 
 /**
+ * 第五级漏斗：商品描述级过滤（优惠券引流 / 回收商）
+ * 数据源：mtop API 拦截时从 exContent.title 一并带出的 description + sellerNick，
+ * 零额外访问、零风控暴露。命中任一特征词即拦截。
+ * @returns {string|null} 命中的特征词（null=通过）
+ */
+function descriptionHit(item, cfg) {
+  const words = (cfg.global && cfg.global.fakeGoodsBlacklist) || [];
+  if (!words.length) return null;
+  const text = `${item.description || ''} ${item.title || ''}`;
+  return words.find(w => w && text.includes(w)) || null;
+}
+
+/**
  * 卖家背景审查：进详情页 → 拿昵称/主页链接 → 黑名单判定 → 进主页数在售同类。
  * 返回 { type: 'personal'|'merchant'|'unknown', nickname, sellerUrl, totalItems, sameItems, reason }
  */
@@ -145,7 +158,7 @@ async function runRound(adapter, taskIds) {
     }
   }
 
-  const stats = { pages: 0, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0, filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredSpecInc: 0, filteredSpecExc: 0, sources: {} };
+  const stats = { pages: 0, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0, filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredSpecInc: 0, filteredSpecExc: 0, filteredFake: 0, sources: {} };
   const seen = dedupe.loadSeen(ROOT);
   const keywordTasks = cfg.tasks.filter(t => t.enabled && t.type === 'keyword')
     .filter(t => !taskIds || taskIds.includes(t.id));
@@ -207,15 +220,33 @@ async function runRound(adapter, taskIds) {
           break;
         }
 
-        // 全局过滤（一次统计）：价格下限（滤 ¥1 起拍占位） + 排除词（滤租赁等）
+        // 全局过滤（一次统计）：价格下限（滤 ¥1 起拍占位） + 排除词（滤租赁等） + 描述特征词（滤优惠券/回收）
         const p1 = deduped.filter(it => it.price < minPriceGlobal).length;
         const p2 = deduped.filter(it => it.price >= minPriceGlobal && (excludeWords.some(w => (it.title || '').includes(w)))).length;
         stats.filteredPrice += p1;
         stats.filteredKeyword += p2;
+
+        // 第五级：描述级过滤（在价格/排除词之后，规格匹配之前）
+        const beforeFake = deduped.length - p1 - p2;
+        const fakeHits = [];
+        const cleanItems = deduped.filter(it => {
+          if (it.price < minPriceGlobal || excludeWords.some(w => (it.title || '').includes(w))) return true; // 已被前面过滤，不重复统计
+          const hit = descriptionHit(it, cfg);
+          if (hit) {
+            stats.filteredFake += 1;
+            fakeHits.push({ id: it.itemId, word: hit, seller: it.sellerNick || '' });
+            return false;
+          }
+          return true;
+        });
+        if (fakeHits.length) {
+          log.i(`kw=${kw} page=${page} 🚫 描述级拦截 ${fakeHits.length} 个（优惠券/回收引流）: ` +
+            fakeHits.slice(0, 3).map(h => `${h.id}[${h.word}]卖家=${h.seller || '?'}`).join(' / '));
+        }
         if (p1 + p2 > 0) {
           log.i(`kw=${kw} page=${page} 过滤：低于¥${minPriceGlobal} ${p1} 个，命中排除词 ${p2} 个`);
         }
-        scanned.push(...deduped);
+        scanned.push(...cleanItems);
       } catch (e) {
         stats.errors += 1;
         log.e(`kw=${kw} page=${page} 抓取失败`, e);
@@ -341,7 +372,7 @@ async function runRound(adapter, taskIds) {
 
   dedupe.saveSeen(ROOT, seen);
   const srcSummary = Object.entries(stats.sources).map(([s, n]) => `${s}×${n}`).join(' ');
-  log.i(`=========== 收轮 pages=${stats.pages} fetched=${stats.fetched} hit=${stats.hits} 个人=${stats.hitsPersonal} 滤低价=${stats.filteredPrice} 滤排除词=${stats.filteredKeyword} 规格拦截=${stats.filteredSpec}（缺必含=${stats.filteredSpecInc} 命中排除=${stats.filteredSpecExc}）err=${stats.errors} 来源[${srcSummary}] ===========`);
+  log.i(`=========== 收轮 pages=${stats.pages} fetched=${stats.fetched} hit=${stats.hits} 个人=${stats.hitsPersonal} 滤低价=${stats.filteredPrice} 滤排除词=${stats.filteredKeyword} 🚫滤优惠券/回收=${stats.filteredFake} 规格拦截=${stats.filteredSpec}（缺必含=${stats.filteredSpecInc} 命中排除=${stats.filteredSpecExc}）err=${stats.errors} 来源[${srcSummary}] ===========`);
 
   // 告警落盘（干净轮次覆盖为空数组 → 自动清除旧告警）+ 看板更新（失败不影响主流程）
   writeAlerts(roundAlerts);

@@ -95,3 +95,34 @@ test('parseMtopBody 支持纯 JSON 与 JSONP 包装', () => {
   assert.equal(parseMtopBody('not json at all'), null);
   assert.equal(parseMtopBody(''), null);
 });
+
+// ---- 第五级漏斗依赖：描述/卖家昵称随商品一起带出（真实案例回归） ----
+
+test('exContent.title 的描述文本与卖家昵称一并提取（优惠券引流商品）', () => {
+  const json = {
+    data: {
+      resultList: [{
+        data: {
+          item: {
+            main: {
+              exContent: {
+                itemId: '1101457156971',
+                price: '5939.10',
+                title: 'Apple/苹果/Mac mini M6 24G 512G 迷你主机MHQM4CH/A不需要拍下！不需要拍下！声明:本店非代购，直接拍不发哈数量有限',
+                userNickName: '优惠分享',
+              },
+            },
+          },
+        },
+      }],
+    },
+  };
+  const items = deepScanItems(json, {});
+  assert.equal(items.length, 1);
+  assert.equal(items[0].sellerNick, '优惠分享');
+  assert.match(items[0].description, /不需要拍下/);
+  assert.match(items[0].description, /非代购/);
+  assert.equal(items[0].price, 5939.1);
+  // 标题取第一行（这里无换行 → 完整文本），过滤用 description 字段
+  assert.match(items[0].title, /Mac mini M6 24G/);
+});

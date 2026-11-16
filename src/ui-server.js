@@ -36,6 +36,11 @@ const DEFAULTS = {
     randomDelayMs: [1000, 3000], maxPages: 3, toastOnError: true, pageSettleMs: 2500,
     minPrice: 10,
     excludeKeywords: ['租赁', '出租', '租借', '起拍', '租用'],
+    fakeGoodsBlacklist: [
+      '不需要拍下', '无需拍下', '不用拍下', '不要直接拍', '直接拍不发', '非代购',
+      '本店不发货', '拍下不发货', '优惠券', '领券', '领卷', '券后', '代金券', '补贴券',
+      '高价回收', '专业回收', '长期回收', '上门回收', '回收闲置', '收闲置', '高价收',
+    ],
   },
   site: {
     homeUrl: 'https://www.goofish.com',
@@ -101,6 +106,7 @@ function normalizeConfig(input) {
   cfg.global.minIntervalMinutes = clampInt(g.minIntervalMinutes, 1, 720, cfg.global.minIntervalMinutes);
   cfg.global.minPrice = clampInt(g.minPrice, 0, 1000000, cfg.global.minPrice);
   if (Array.isArray(g.excludeKeywords)) cfg.global.excludeKeywords = g.excludeKeywords.map(String).filter(Boolean);
+  if (Array.isArray(g.fakeGoodsBlacklist)) cfg.global.fakeGoodsBlacklist = g.fakeGoodsBlacklist.map(String).filter(Boolean);
   if (input.sellerCheck && typeof input.sellerCheck.enabled === 'boolean') {
     cfg.sellerCheck.enabled = input.sellerCheck.enabled;
   }
