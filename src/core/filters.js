@@ -34,4 +34,29 @@ function matchesSpec(title, task) {
   return { ok: true, reason: '' };
 }
 
-export { matchesSpec, tokenRegex };
+/**
+ * 关键词与商品标题的相关度（0~1）。
+ *
+ * 为什么需要：登录失效时闲鱼不会报错，而是把搜索结果降级成「推荐流」——
+ * 搜 mac mini 却返回菠萝蜜果干、ZARA 夹克（真机实测过）。此时抓取数依然正常，
+ * 靠"连续 0 商品"根本发现不了，必须按标题相关度识别。
+ *
+ * 匹配策略：关键词按空格/连字符拆词，任一长度达标的词出现在标题或描述里即算相关。
+ * 纯数字短词（如 iPhone 17 里的 17）排除，避免大量误命中。
+ */
+function relevanceRatio(items, keyword) {
+  const norm = s => String(s || '').toLowerCase().replace(/[\s\-_/]+/g, '');
+  const words = String(keyword || '').toLowerCase()
+    .split(/[\s\-_/]+/)
+    .filter(w => w.length >= 3 || (w.length >= 2 && !/^\d+$/.test(w)));
+  if (!words.length || !items || !items.length) return 1;
+  const probes = words.map(norm);
+  let hit = 0;
+  for (const it of items) {
+    const text = norm(it.title) + ' ' + norm(it.description || '');
+    if (probes.some(w => w && text.includes(w))) hit += 1;
+  }
+  return hit / items.length;
+}
+
+export { matchesSpec, tokenRegex, relevanceRatio };

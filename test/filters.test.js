@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchesSpec, tokenRegex } from '../src/core/filters.js';
+import { matchesSpec, tokenRegex, relevanceRatio } from '../src/core/filters.js';
 
 const T = (mustInclude, mustExclude) => ({ mustInclude: mustInclude || [], mustExclude: mustExclude || [] });
 
@@ -89,4 +89,40 @@ test('tokenRegex 对特殊字符做转义', () => {
 
 test('tokenRegex 允许词间任意空白', () => {
   assert.equal(tokenRegex('24G').test('2\n4\tG'), true);
+});
+
+/* ---------------- 登录失效检测：搜索结果相关度 ---------------- */
+
+test('relevanceRatio: 正常搜索结果相关度为 1', () => {
+  const items = [
+    { title: 'Mac mini M6 24G 512G 国行' },
+    { title: 'macmini m6 24+256 准新' },
+    { title: '苹果 Mac mini M6 迷你主机' },
+  ];
+  assert.equal(relevanceRatio(items, 'mac mini m6'), 1);
+});
+
+test('relevanceRatio: 推荐流污染（搜 mac mini 返回果干/夹克）相关度为 0', () => {
+  const items = [
+    { title: '菠萝蜜果干 500g 独立包装 [hot]' },
+    { title: 'ZARA 女士夹克 全新带吊牌' },
+    { title: 'ONLY 连衣裙 夏季新款' },
+  ];
+  assert.equal(relevanceRatio(items, 'mac mini m6'), 0);
+});
+
+test('relevanceRatio: 中文标题只含型号也能判为相关（不误报登录失效）', () => {
+  const items = [{ title: '苹果迷你主机 M6 24G 内存 国行在保' }];
+  assert.equal(relevanceRatio(items, 'mac mini m6'), 1);
+});
+
+test('relevanceRatio: 纯数字短词不参与匹配（防 iPhone 17 误命中一切）', () => {
+  const items = [{ title: '罗技鼠标 M170 无线' }];
+  // "17" 被过滤，只剩 iphone/充电头 → 不相关
+  assert.equal(relevanceRatio(items, 'iPhone 17 充电头'), 0);
+});
+
+test('relevanceRatio: 空输入安全返回 1（不产生虚假告警）', () => {
+  assert.equal(relevanceRatio([], 'mac mini'), 1);
+  assert.equal(relevanceRatio([{ title: 'x' }], ''), 1);
 });

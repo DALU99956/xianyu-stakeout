@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { createEngine } from '../engines/base.js';
 import { makeLogger } from './logger.js';
 import { sleep, randomBetween } from './util.js';
-import { matchesSpec } from './filters.js';
+import { matchesSpec, relevanceRatio } from './filters.js';
 import * as dedupe from './dedupe.js';
 import { parseSnapshot } from '../extract/snapshot-parser.js';
 import { generateReport } from '../report.js';
@@ -159,6 +159,7 @@ async function runRound(adapter, taskIds) {
   }
 
   const stats = { pages: 0, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0, filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredSpecInc: 0, filteredSpecExc: 0, filteredFake: 0, sources: {} };
+  let resultsProveLoggedIn = false; // 本轮抓到相关商品 → 开轮时的"登录墙"判定属误报，收轮时撤销
   const seen = dedupe.loadSeen(ROOT);
   const keywordTasks = cfg.tasks.filter(t => t.enabled && t.type === 'keyword')
     .filter(t => !taskIds || taskIds.includes(t.id));
@@ -253,6 +254,20 @@ async function runRound(adapter, taskIds) {
       }
     }
 
+    // ===== 登录失效检测：搜索结果被降级成"推荐流"时 fetched 正常但永不命中 =====
+    if (scanned.length >= 8) {
+      const ratio = relevanceRatio(scanned, kw);
+      if (ratio < 0.15) {
+        const reason = `「${kw}」抓到的 ${scanned.length} 个商品中仅 ${Math.round(ratio * 100)}% 与关键词相关，疑似登录失效（搜索被降级为推荐流），请打开浏览器窗口检查登录态`;
+        log.e(`⚠️⚠️⚠️  ${reason}`);
+        roundAlerts.push({ type: 'login', reason, at: new Date().toISOString() });
+        await desktop.toast('闲鱼盯梢：疑似登录失效', [`「${kw}」结果与关键词无关，请检查登录`], cfg.notify);
+      } else {
+        log.i(`kw=${kw} 结果相关度 ${Math.round(ratio * 100)}%（${scanned.length} 个商品）`);
+        if (ratio >= 0.3) resultsProveLoggedIn = true; // 事实胜于文本：抓到相关商品说明登录是好的
+      }
+    }
+
     // ===== 第二阶段：扫到的商品分流给共享该关键词的各任务，做任务级过滤 =====
     for (const task of tasks) {
       const taskSeen = perTaskSeen.get(task);
@@ -285,7 +300,7 @@ async function runRound(adapter, taskIds) {
   }
 
   // ===== 第三阶段：逐任务去重 → 卖家审查漏斗 → 桌面通知 =====
-  const roundItems = []; // 本轮全部新品（含被拦截的），喂给看板
+  const roundItems = []; // 本轮通过规格的商品（含被卖家审查拦下的），喂给看板与命中归档
   for (const task of keywordTasks) {
     const allHits = perTaskHits.get(task);
     const tag = task.label || task.id;
@@ -379,6 +394,15 @@ async function runRound(adapter, taskIds) {
   log.i(`=========== 收轮 pages=${stats.pages} fetched=${stats.fetched} hit=${stats.hits} 个人=${stats.hitsPersonal} 滤低价=${stats.filteredPrice} 滤排除词=${stats.filteredKeyword} 🚫滤优惠券/回收=${stats.filteredFake} 规格拦截=${stats.filteredSpec}（缺必含=${stats.filteredSpecInc} 命中排除=${stats.filteredSpecExc}）err=${stats.errors} 来源[${srcSummary}] ===========`);
 
   // 告警落盘（干净轮次覆盖为空数组 → 自动清除旧告警）+ 看板更新（失败不影响主流程）
+  if (resultsProveLoggedIn) {
+    const before = roundAlerts.length;
+    for (let i = roundAlerts.length - 1; i >= 0; i--) {
+      if (roundAlerts[i].type === 'login') roundAlerts.splice(i, 1);
+    }
+    if (before !== roundAlerts.length) {
+      log.i(`本轮实际抓到相关商品，开轮时的「登录引导」判定为误报，已撤销 ${before - roundAlerts.length} 条登录告警`);
+    }
+  }
   writeAlerts(roundAlerts);
   if (roundAlerts.length) {
     log.e(`⚠️ 本轮存在 ${roundAlerts.length} 条未处理告警，已标记到看板（npm run report 查看）`);

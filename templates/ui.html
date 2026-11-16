@@ -278,7 +278,26 @@ function renderStatus(s) {
 
   $('run-dot').className = 'w-3 h-3 rounded-full ' + (running ? 'bg-emerald-400 shadow-[0_0_10px] shadow-emerald-400/60' : 'bg-slate-600');
   $('run-title').textContent = running ? `运行中 · PID ${s.pid}` : '已停止';
-  $('run-sub').textContent = running ? '后台独立进程 · 关掉本页仍在抓' : '点右侧按钮开始挂机';
+
+  // 心跳：区分"进程活着"和"真的在工作"——进程卡死时 UI 不能还显示一切正常
+  const hb = s.heartbeat;
+  if (!running) {
+    $('run-sub').textContent = '点右侧按钮开始挂机';
+    $('run-sub').className = 'text-xs text-slate-500';
+  } else if (hb && hb.at) {
+    const staleMs = Date.now() - new Date(hb.at).getTime();
+    const limitMs = hb.phase === 'scanning' ? 15 * 60000 : 4 * 60000;
+    if (staleMs > limitMs) {
+      $('run-sub').textContent = `⚠️ 心跳停滞 ${Math.round(staleMs / 60000)} 分钟，进程可能卡住`;
+      $('run-sub').className = 'text-xs text-amber-400 font-semibold';
+    } else {
+      $('run-sub').textContent = `${hb.phase === 'scanning' ? '正在扫描' : '等待下一轮'} · 最后活跃 ${agoText(hb.at)}`;
+      $('run-sub').className = 'text-xs text-slate-500';
+    }
+  } else {
+    $('run-sub').textContent = '进程已启动，等待首次心跳';
+    $('run-sub').className = 'text-xs text-slate-500';
+  }
   $('last-scan').textContent = d && d.generatedAt ? `${fmtTime(d.generatedAt)}（${agoText(d.generatedAt)}）` : '从未扫描';
   $('task-sum').textContent = `${s.taskCount}/${s.taskTotal} 个启用`;
   $('engine').textContent = (d && d.engine) || 'playwright';
@@ -350,10 +369,12 @@ function renderRisk(d) {
   const alerts = (d && d.alerts) || [];
   const rounds = (d && d.rounds) || [];
   const recent = rounds.slice(-5);
-  const riskAlerts = alerts.filter(a => /滑块|验证码|安全验证|风控/.test(a.reason || ''));
+  const sliderAlerts = alerts.filter(a => a.type === 'risk');
+  const loginAlerts = alerts.filter(a => a.type === 'login');
 
   let level = 'ok';
-  if (riskAlerts.length) level = 'bad';
+  if (sliderAlerts.length) level = 'bad';
+  else if (loginAlerts.length) level = 'login';
   else if (recent.filter(r => (r.fetched || 0) === 0).length >= 2) level = 'warn';
   else if (recent.some(r => (r.errors || 0) > 0)) level = 'warn';
 
@@ -362,6 +383,11 @@ function renderRisk(d) {
       card: 'border-emerald-500/25 bg-emerald-500/[0.04]',
       title: 'text-emerald-400', badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
       label: '正常', t: '健康', hint: '最近几轮抓取正常，没有触发滑块或安全验证。',
+    },
+    login: {
+      card: 'border-amber-500/35 bg-amber-500/[0.06]',
+      title: 'text-amber-400', badge: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+      label: '登录失效', t: '登录可能失效', hint: '搜索结果与关键词无关——闲鱼在登录失效时会把搜索降级成推荐流（照样返回一堆商品，但全都不是你要的）。请打开浏览器窗口检查登录态。',
     },
     warn: {
       card: 'border-amber-500/30 bg-amber-500/[0.05]',
@@ -389,7 +415,7 @@ function renderRisk(d) {
   } else {
     list.innerHTML = alerts.slice(0, 6).map(a => `
       <div class="flex gap-2 items-start">
-        <span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] border border-current opacity-80">${a.type === 'risk' ? '风控' : '异常'}</span>
+        <span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] border border-current opacity-80">${a.type === 'risk' ? '风控' : a.type === 'login' ? '登录' : '异常'}</span>
         <span class="opacity-90">${esc(a.reason || '')}</span>
         <span class="ml-auto shrink-0 opacity-50">${fmtTime(a.at)}</span>
       </div>`).join('');
@@ -415,7 +441,9 @@ function postedTag(it) {
 function renderItems(items, st) {
   const box = $('items');
   const list = items || [];
-  $('items-count').textContent = st ? `本轮 ${list.length} 条记录（含被拦截）` : '';
+  $('items-count').textContent = st
+    ? `通过规格 ${list.length} 条 · 其中命中 ${st.hits || 0} 条（被卖家审查拦下的也列出，便于核对漏斗）`
+    : '';
   if (!list.length) {
     box.innerHTML = `<div class="md:col-span-2 rounded-xl border border-dashed border-slate-800 bg-[#0b0f14] p-8 text-center text-sm text-slate-500">
       ${st ? '本轮没有命中符合条件的新商品。' : '还没有扫描记录——点上方「启动挂机」跑一轮。'}

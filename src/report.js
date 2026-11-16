@@ -29,6 +29,24 @@ function writeJsonAtomic(file, obj) {
   fs.renameSync(tmp, file);
 }
 
+/** 命中归档：append-only JSONL，是 CSV 导出与历史回顾的完整数据源（不受 60 条窗口限制） */
+function appendHits(root, roundItems) {
+  if (!roundItems || !roundItems.length) return;
+  const file = path.join(root, 'data', 'hits.jsonl');
+  const now = new Date().toISOString();
+  const lines = roundItems.map(it => JSON.stringify({
+    at: now,
+    taskId: it.taskId || '', tag: it.tag || '',
+    itemId: it.itemId, title: it.title, price: it.price, url: it.url || '',
+    sellerType: it.sellerType || '', nickname: it.nickname || null, sameItems: it.sameItems ?? null,
+    area: it.area || null, postedMinutes: it.postedMinutes ?? null, wantCount: it.wantCount ?? null,
+  })).join('\n') + '\n';
+  try {
+    fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+    fs.appendFileSync(file, lines, 'utf8');
+  } catch (_) { /* 归档失败不阻塞主流程 */ }
+}
+
 /** 追加一条轮次摘要到 data/rounds.json（保留最近 100 轮，供仪表盘累计与趋势图） */
 function appendRound(root, stats) {
   const file = path.join(root, 'data', 'rounds.json');
@@ -134,6 +152,7 @@ async function generateReport(root, cfg, stats, roundItems) {
   let seen = null;
   try { seen = dedupe.loadSeen(root); } catch (_) {}
   const rounds = appendRound(root, stats);
+  if (roundItems && roundItems.length) appendHits(root, roundItems);
   const data = buildData(root, cfg, stats, roundItems, seen, rounds);
   const html = renderTemplate(root, data);
   const outDir = path.join(root, 'data');

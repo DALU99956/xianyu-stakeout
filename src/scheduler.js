@@ -72,6 +72,7 @@ function releaseLock() {
   try { fs.rmSync(LOCK_FILE, { force: true }); } catch (_) {}
   try { if (lockFd != null) fs.closeSync(lockFd); } catch (_) {}
   lockFd = null;
+  clearBeat();
 }
 
 if (!acquireLock()) {
@@ -87,10 +88,27 @@ if (!acquireLock()) {
   });
 }
 
-/** 可中断的等待：每秒醒一次检查 stopping */
+/* ---- 心跳：让控制台能区分"进程活着"和"真的在工作" ---- */
+const HEARTBEAT_FILE = path.join(ROOT, 'data', 'heartbeat.json');
+function beat(extra) {
+  try {
+    fs.writeFileSync(HEARTBEAT_FILE, JSON.stringify({
+      at: new Date().toISOString(), pid: process.pid, ...extra,
+    }));
+  } catch (_) { /* 心跳写失败不影响主流程 */ }
+}
+function clearBeat() {
+  try { fs.rmSync(HEARTBEAT_FILE, { force: true }); } catch (_) {}
+}
+
+/** 可中断的等待：每秒醒一次检查 stopping，顺带每分钟打一次心跳 */
 async function interruptibleSleep(ms) {
   const until = Date.now() + ms;
-  while (!stopping && Date.now() < until) await sleep(Math.min(1000, until - Date.now()));
+  let lastBeat = Date.now();
+  while (!stopping && Date.now() < until) {
+    await sleep(Math.min(1000, until - Date.now()));
+    if (Date.now() - lastBeat > 60000) { beat({ phase: 'idle' }); lastBeat = Date.now(); }
+  }
 }
 
 const fmtTime = ts => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
@@ -111,6 +129,7 @@ async function loop() {
   // nextRunAt: id -> 下一次应扫时间戳（首轮全部立即执行）
   const nextRunAt = new Map(enabledTasks.map(t => [t.id, 0]));
   let round = 0;
+  beat({ phase: 'idle', round });
 
   while (!stopping) {
     const now = Date.now();
@@ -119,12 +138,14 @@ async function loop() {
     if (due.length > 0) {
       round += 1;
       log.i(`[调度] 第 ${round} 轮：到期任务 [${due.map(t => t.label || t.id).join(', ')}]`);
+      beat({ phase: 'scanning', round });
       try {
         await runOnce(due.map(t => t.id));
         log.i(`[调度] 第 ${round} 轮完成`);
       } catch (e) {
         log.e(`[调度] 第 ${round} 轮异常（不影响后续轮次）`, e);
       }
+      beat({ phase: 'idle', round });
       // 排下一次（无论本轮成败都重排，避免异常任务被无限重试打爆）
       for (const t of due) {
         const d = nextDelayMs(t);
@@ -140,10 +161,6 @@ async function loop() {
     await interruptibleSleep(Math.max(1000, earliest - Date.now()));
   }
   log.i('调度器已退出');
+  clearBeat();
   releaseLock();
 }
-
-loop().catch(e => {
-  log.e('调度器 fatal', e);
-  process.exitCode = 1;
-});

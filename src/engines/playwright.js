@@ -274,6 +274,12 @@ export class PlaywrightAdapter extends EngineBase {
 
   /** 关键词判定：不碰 Cookie、不打印敏感信息 */
   async checkLoginState() {
+    // 关键：闲鱼首页会弹「登录引导」浮层（带"立即登录"文案）。只读文本会把它
+    // 误判成登录墙 —— 每轮白等一轮、还会写一条假告警。先关浮层再判文本。
+    try {
+      const n = await this.page.evaluate(DISMISS_OVERLAYS);
+      if (n > 0) this.log.i(`登录态检查：已关闭 ${n} 个登录/营销引导浮层`);
+    } catch (_) { /* 关不掉继续按文本判断 */ }
     const text = await this._bodyText();
     if (!text) return { ok: false, reason: '无法读取页面文本（可能页面未加载或被拦截）' };
     const wallHints = (this.cfg.login && this.cfg.login.wallTextHints) || [];

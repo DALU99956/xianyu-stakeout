@@ -74,9 +74,18 @@ function readJsonFile(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return null; }
 }
 
+/** 命中归档（append-only JSONL）→ 数组 */
+function readHits() {
+  try {
+    return fs.readFileSync(path.join(ROOT, 'data', 'hits.jsonl'), 'utf8')
+      .split('\n').filter(Boolean)
+      .map(l => { try { return JSON.parse(l); } catch (_) { return null; } })
+      .filter(Boolean);
+  } catch (_) { return []; }
+}
+
 /** 命中记录 → CSV（Excel 可直接打开，带 BOM 防中文乱码） */
 function buildCsv() {
-  const dash = readJsonFile(STATUS_JSON);
   const rows = [];
   const head = ['时间', '任务', '商品ID', '标题', '价格', '卖家类型', '卖家昵称', '上架', '想要人数', '地区', '链接'];
   rows.push(head.join(','));
@@ -90,8 +99,22 @@ function buildCsv() {
     it.postedMinutes != null ? it.postedMinutes + '分钟前' : (it.tags || []).find(t => /前发布/.test(t)) || '',
     it.wantCount ?? '', it.area || '', it.url || '',
   ].map(esc).join(','));
-  for (const it of (dash && dash.items) || []) push(it);
-  for (const it of (dash && dash.history) || []) push(it);
+
+  // 优先用 append-only 归档（完整历史）；没有归档时退回 status.json 的本轮 + 近 60 条
+  const hits = readHits();
+  if (hits.length) {
+    const seenIds = new Set();
+    for (const it of hits) {
+      const k = `${it.itemId}|${it.price}`;
+      if (seenIds.has(k)) continue; // 同商品同价格只导一次
+      seenIds.add(k);
+      push(it);
+    }
+  } else {
+    const dash = readJsonFile(STATUS_JSON);
+    for (const it of (dash && dash.items) || []) push(it);
+    for (const it of (dash && dash.history) || []) push(it);
+  }
   return '\ufeff' + rows.join('\r\n');
 }
 
@@ -326,6 +349,7 @@ async function handler(req, res) {
       const cfg = readConfig();
       const st = monitorState();
       const dash = readJsonFile(STATUS_JSON);
+      const heartbeat = readJsonFile(path.join(ROOT, 'data', 'heartbeat.json'));
       return sendJson(res, 200, {
         app: 'xianyu-stakeout-ui',
         ...st,
@@ -333,6 +357,7 @@ async function handler(req, res) {
         taskTotal: cfg.tasks.length,
         dashboardReady: fs.existsSync(DASHBOARD_FILE),
         autostart: autostartState(),
+        heartbeat: st.running ? heartbeat : null,
         dash: dash ? {
           generatedAt: dash.generatedAt,
           engine: dash.engine,
