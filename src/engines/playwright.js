@@ -292,7 +292,15 @@ export class PlaywrightAdapter extends EngineBase {
     if (!text) return { ok: false, reason: '无法读取页面文本（可能页面未加载或被拦截）' };
     const wallHints = (this.cfg.login && this.cfg.login.wallTextHints) || [];
     const hit = wallHints.find(h => text.includes(h));
-    if (hit) return { ok: false, reason: `检测到登录引导（关键词「${hit}」）` };
+    if (hit) {
+      // "立即登录" 是页头/浮层的常驻文案，光看文本必然误判。
+      // 页面上若已经有商品流，说明登录是好的 —— 只是引导残留，不阻断本轮。
+      const hasItems = await this.page
+        .evaluate(() => !!(document.querySelector('a[href*="item?id="], a[href*="item.htm?id="]')))
+        .catch(() => false);
+      if (!hasItems) return { ok: false, reason: `检测到登录引导（关键词「${hit}」）` };
+      this.log.i(`页面含「${hit}」但已有商品流，判定为登录引导残留，不阻断`);
+    }
     const sliderHints = (this.cfg.risk && this.cfg.risk.sliderHints) || [];
     const slider = sliderHints.find(h => text.includes(h));
     if (slider) return { ok: false, reason: `检测到风控验证（关键词「${slider}」）` };
