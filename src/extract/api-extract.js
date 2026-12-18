@@ -15,7 +15,10 @@ const PRICE_KEYS = ['soldPrice', 'price', 'viewPrice', 'priceInfo', 'sellPrice']
 function toNumber(v) {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   if (typeof v === 'string') {
-    const f = parseFloat(v.replace(/[^0-9.]/g, ''));
+    // 严格校验：清洗后必须形如 "123" / "123.45"，防 "1.2.3"（版本号）之类被 parseFloat 误读成 1.2
+    const cleaned = v.replace(/[^0-9.]/g, '');
+    if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
+    const f = parseFloat(cleaned);
     return Number.isFinite(f) ? f : null;
   }
   return null;
@@ -95,15 +98,21 @@ function deepScanItems(json, lim) {
   const maxDepth = lim.maxDepth || 14;
   const items = [];
   const seen = new Set();
+  const visited = new Set(); // 循环引用防护（2026-11-23 审查 P2-14）
 
-  // 从当前商品节点的"兄弟上下文"里找 exContent —— 扫描时记录最近的包含 exContent 的节点
+  // 从当前商品节点的"兄弟上下文"里找 exContent —— 扫描时记录最近的包含 exContent 的节点。
+  // ctx 带深度戳：exContent 所属节点与商品节点距离过远（>6 层）视为跨卡片传染，丢弃
+  // （2026-11-23 审查 P1-4：防止 A 商品的描述/卖家昵称贴到 B 商品上造成误杀）
+  const CTX_MAX_HOP = 6;
   const visit = (node, depth, ctx) => {
     if (depth > maxDepth || items.length >= maxItems) return;
     if (Array.isArray(node)) {
-      for (const n of node) visit(n, depth + 1, ctx);
+      for (const n of node) visit(n, depth + 1, ctx); // 兄弟分支不继承彼此的 ctx
       return;
     }
     if (!node || typeof node !== 'object') return;
+    if (visited.has(node)) return; // 环防护
+    visited.add(node);
 
     // 商品卡片结构：{data:{item:{main:{exContent:{title, userNickName, fishTags, area}, detailParams:{...}}}}}}
     const ownEx = node.exContent && typeof node.exContent === 'object' ? node.exContent : null;
@@ -116,6 +125,7 @@ function deepScanItems(json, lim) {
         tags,
         postedMinutes: parsePostedMinutes(tags),
         wantCount: parseWantCount(tags),
+        depth, // ctx 出处深度
       }
       : ctx;
 
@@ -124,7 +134,8 @@ function deepScanItems(json, lim) {
       const v = node[k];
       if (v == null) continue;
       const s = String(v);
-      if (/^\d{6,}$/.test(s)) { id = s; break; } // 商品 id 是长纯数字，滤掉"消息/用户"等短 id
+      // ≥8 位纯数字才视为商品 id（收紧自 6 位：滤掉活动 id/类目 id/店铺 id 等，2026-11-23 审查 P2-14）
+      if (/^\d{8,}$/.test(s)) { id = s; break; }
     }
 
     if (id && !seen.has(id)) {
@@ -137,7 +148,10 @@ function deepScanItems(json, lim) {
         const price = findPrice(node);
         if (price != null && price > 0) {
           seen.add(id);
-          const fullText = typeof nextCtx.description === 'string' ? nextCtx.description : '';
+          // ctx 距离校验：exContent 出处太远 = 跨卡片污染，退回空 ctx（宁缺勿错）
+          const ctxOk = ctx && typeof ctx.depth === 'number' && (depth - ctx.depth) <= CTX_MAX_HOP;
+          const useCtx = ctxOk ? ctx : { description: '', sellerNick: '', area: '', tags: [], postedMinutes: null, wantCount: null };
+          const fullText = typeof useCtx.description === 'string' ? useCtx.description : '';
           // 标题 = 第一行（描述可能跟在换行后）；完整描述保留供特征词过滤
           const firstLine = fullText.split('\n')[0] || title;
           items.push({
@@ -145,11 +159,11 @@ function deepScanItems(json, lim) {
             title: (firstLine.trim().length >= minLen ? firstLine : title).replace(/\s+/g, ' ').trim().slice(0, 120),
             price,
             description: fullText.replace(/\s+/g, ' ').trim().slice(0, 500),
-            sellerNick: nextCtx.sellerNick || '',
-            area: nextCtx.area || '',
-            tags: nextCtx.tags || [],
-            postedMinutes: nextCtx.postedMinutes ?? null,
-            wantCount: nextCtx.wantCount ?? null,
+            sellerNick: useCtx.sellerNick || '',
+            area: useCtx.area || '',
+            tags: useCtx.tags || [],
+            postedMinutes: useCtx.postedMinutes ?? null,
+            wantCount: useCtx.wantCount ?? null,
           });
           return; // 命中商品节点后不再下钻
         }
@@ -168,14 +182,17 @@ function deepScanItems(json, lim) {
  * @returns {object|null}
  */
 function parseMtopBody(body) {
+  if (body && typeof body === 'object') return body; // 调用方已解析，直接透传
   const s = String(body || '').trim();
   if (!s) return null;
   if (s.startsWith('{') || s.startsWith('[')) {
     try { return JSON.parse(s); } catch (_) { return null; }
   }
-  const m = s.match(/^[^(]*\((.*)\);?\s*$/s);
-  if (m) {
-    try { return JSON.parse(m[1]); } catch (_) { return null; }
+  // JSONP：取首个 "(" 与末个 ")" 之间内容（贪心正则在回调名/payload 含括号时更脆弱）
+  const open = s.indexOf('(');
+  const close = s.lastIndexOf(')');
+  if (open > 0 && close > open) {
+    try { return JSON.parse(s.slice(open + 1, close).replace(/;\s*$/, '')); } catch (_) { return null; }
   }
   return null;
 }

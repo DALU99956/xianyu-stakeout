@@ -31,7 +31,10 @@ function writeJsonAtomic(file, obj) {
   fs.renameSync(tmp, file);
 }
 
-/** 命中归档：append-only JSONL，是 CSV 导出与历史回顾的完整数据源（不受 60 条窗口限制） */
+const HITS_MAX_AGE_DAYS = 30; // 命中归档保留期（2026-11-23 审查 P1-9：data/ 唯一的无限增长文件）
+
+/** 命中归档：append-only JSONL，是 CSV 导出与历史回顾的完整数据源（不受 60 条窗口限制）。
+ *  追加时顺带按保留期裁剪（30 天前的条目物理删除，防止无限增长） */
 function appendHits(root, roundItems) {
   if (!roundItems || !roundItems.length) return;
   const file = path.join(root, 'data', 'hits.jsonl');
@@ -45,7 +48,18 @@ function appendHits(root, roundItems) {
   })).join('\n') + '\n';
   try {
     fs.mkdirSync(path.join(root, 'data'), { recursive: true });
-    fs.appendFileSync(file, lines, 'utf8');
+    // 读旧档 → 裁剪过期 → 追加 → 原子写回（裁剪频率=每轮一次，成本可控）
+    let keep = [];
+    try {
+      const cutoff = Date.now() - HITS_MAX_AGE_DAYS * 86400000;
+      keep = fs.readFileSync(file, 'utf8').split('\n')
+        .filter(Boolean)
+        .map(l => { try { return JSON.parse(l); } catch (_) { return null; } })
+        .filter(h => h && h.at && new Date(h.at).getTime() >= cutoff);
+    } catch (_) { /* 首次无档案 */ }
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, keep.map(h => JSON.stringify(h)).join('\n') + (keep.length ? '\n' : '') + lines, 'utf8');
+    fs.renameSync(tmp, file);
   } catch (_) { /* 归档失败不阻塞主流程 */ }
 }
 
@@ -96,15 +110,31 @@ function aggregateRounds(rounds) {
 function buildData(root, cfg, stats, roundItems, seen, rounds) {
   const now = new Date().toISOString();
 
-  // 本轮命中的新品（含被漏斗拦截的，便于观察漏斗行为）
-  const items = (roundItems || []).map(it => ({
-    ...it,
-    at: now,
-    source: 'round',
-  }));
+  // 看板拉黑：用户在控制台/看板标记的商品，从所有展示列表中隐藏（数据仍留在档案）
+  let blItemIds = new Set();
+  try {
+    const bl = JSON.parse(fs.readFileSync(path.join(root, 'data', 'blacklist.json'), 'utf8'));
+    blItemIds = new Set((bl.itemIds || []).map(String));
+  } catch (_) { /* 无黑名单文件=不过滤 */ }
 
-  // 历史记录：seen.json 按 lastNotifiedAt 倒序取最近 60 条
+  // 本轮命中的新品（含被漏斗拦截的，便于观察漏斗行为）
+  const items = (roundItems || [])
+    .filter(it => !blItemIds.has(String(it.itemId)))
+    .map(it => ({
+      ...it,
+      at: now,
+      source: 'round',
+    }));
+
+  // 历史记录：seen.json 按 lastNotifiedAt 倒序取最近 60 条（已拉黑的不再展示）
+  // 保留期过滤：超过 global.historyDays（默认 3 天）的记录自动从看板消失；
+  // 去重档案独立保留 30 天，避免同一商品到期后重复弹窗
+  const historyDays = Math.max(1, Number((cfg.global && cfg.global.historyDays) || 3));
+  const maxAgeMs = historyDays * 86400000;
+  const nowMs = Date.now();
   const history = Object.values((seen && seen.items) || {})
+    .filter(it => !blItemIds.has(String(it.itemId)))
+    .filter(it => it.lastNotifiedAt && (nowMs - new Date(it.lastNotifiedAt).getTime()) < maxAgeMs)
     .sort((a, b) => String(b.lastNotifiedAt).localeCompare(String(a.lastNotifiedAt)))
     .slice(0, 60)
     .map(it => ({

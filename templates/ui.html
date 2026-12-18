@@ -64,6 +64,8 @@
       </div>
       <div class="flex-1"></div>
       <div class="flex gap-3">
+        <button id="btn-scan" onclick="apiControl('scanNow')" class="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed" title="手动扫描一轮：受冷却时间限制，未到时间禁止运行">🔄 立即扫描</button>
+        <button id="btn-pause" onclick="apiControl('pause')" class="px-4 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed">⏸ 暂停自动</button>
         <button id="btn-start" onclick="api('start')" class="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed">▶ 启动挂机</button>
         <button id="btn-stop" onclick="api('stop')" class="px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed">■ 停止挂机</button>
       </div>
@@ -179,6 +181,9 @@
       <label class="block">扫描间隔上限（分钟） <input id="g-interval" type="number" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
       <label class="block">扫描间隔下限（分钟，抖动用） <input id="g-mininterval" type="number" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
       <label class="block">全局最低价 ¥（滤占位商品） <input id="g-minprice" type="number" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="block">看板记录保留天数（超期自动清理，默认 3；可选 3/7/15 或任意数字） <input id="g-historydays" type="number" min="1" max="365" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
+      <label class="flex items-center gap-2 text-sm text-slate-300"><input id="g-autoscan" type="checkbox" class="w-4 h-4 accent-emerald-500"> 启动后立即自动扫描（不勾选 = 手动模式：启动后不扫，点「🔄 立即扫描」才开始，之后按间隔自动跑）</label>
+      <label class="block">手动扫描冷却分钟（点过立即扫描后，没到时间禁止再跑，1~60；默认 5） <input id="g-manualcd" type="number" min="1" max="60" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
       <label class="block">全局排除词（空格分隔，滤租赁等） <input id="g-exc" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></label>
       <label class="block md:col-span-2">🚫 引流/回收特征词（空格分隔，命中商品描述即拦截：优惠券、不需要拍下、非代购、高价回收…） <textarea id="g-fake" rows="2" class="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2"></textarea></label>
     </div>
@@ -220,7 +225,7 @@ let CFG = null;
 let editingId = null;
 
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const wordsToText = a => (a || []).join(' ');
 const fmtNum = n => (n == null ? '—' : Number(n).toLocaleString('zh-CN'));
 
@@ -265,19 +270,36 @@ async function api(action) {
   return j;
 }
 
+async function apiControl(action) {
+  const r = await fetch('/api/control', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action }),
+  });
+  const j = await r.json();
+  if (j.msg) toast(j.msg, j.ok ? 'ok' : 'error');
+  refresh();
+  return j;
+}
+
 /* ---------- 仪表盘渲染 ---------- */
 
 function renderStatus(s) {
   const d = s.dash;
   const running = !!s.running;
 
-  $('badge').textContent = running ? '🟢 运行中' : '⚪ 已停止';
-  $('badge').className = 'text-sm px-3 py-1 rounded-full border ' + (running
-    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-    : 'bg-slate-800 text-slate-400 border-slate-700');
+  const phase = s.heartbeat && s.heartbeat.phase;
+  const isScanning = phase === 'scanning';
+  const isManual = s.mode === 'manual' || ['paused', 'standby', 'manual'].includes(phase);
+  // 关键区分：进程在跑 ≠ 在干活。手动模式只是蹲着等指令，只有 scanning 才是真工作
+  $('badge').textContent = !running ? '⚪ 已停止' : isScanning ? '🔵 正在扫描' : isManual ? '🟡 待机·手动' : '🟢 自动挂机';
+  $('badge').className = 'text-sm px-3 py-1 rounded-full border ' + (!running
+    ? 'bg-slate-800 text-slate-400 border-slate-700'
+    : isScanning ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+    : isManual ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+    : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30');
 
-  $('run-dot').className = 'w-3 h-3 rounded-full ' + (running ? 'bg-emerald-400 shadow-[0_0_10px] shadow-emerald-400/60' : 'bg-slate-600');
-  $('run-title').textContent = running ? `运行中 · PID ${s.pid}` : '已停止';
+  $('run-dot').className = 'w-3 h-3 rounded-full ' + (!running ? 'bg-slate-600' : isScanning ? 'bg-sky-400 shadow-[0_0_10px] shadow-sky-400/60' : isManual ? 'bg-amber-400' : 'bg-emerald-400 shadow-[0_0_10px] shadow-emerald-400/60');
+  $('run-title').textContent = !running ? '已停止' : isScanning ? `扫描中 · PID ${s.pid}` : isManual ? `待机中（不扫描）· PID ${s.pid}` : `自动挂机 · PID ${s.pid}`;
 
   // 心跳：区分"进程活着"和"真的在工作"——进程卡死时 UI 不能还显示一切正常
   const hb = s.heartbeat;
@@ -287,7 +309,13 @@ function renderStatus(s) {
   } else if (hb && hb.at) {
     const staleMs = Date.now() - new Date(hb.at).getTime();
     const limitMs = hb.phase === 'scanning' ? 15 * 60000 : 4 * 60000;
-    if (hb.phase === 'circuit') {
+    if (hb.phase === 'paused' || hb.phase === 'standby' || hb.phase === 'manual') {
+      $('run-sub').textContent = '🔧 手动模式 · 不会自动扫描，点「🔄 立即扫描」才跑';
+      $('run-sub').className = 'text-xs text-sky-400 font-semibold';
+    } else if (hb.phase === 'auto') {
+      $('run-sub').textContent = `🔄 自动模式 · 每 ${(s.settings && s.settings.intervalMinutes) || 30} 分钟一轮（±抖动）`;
+      $('run-sub').className = 'text-xs text-slate-400';
+    } else if (hb.phase === 'circuit') {
       const left = (s.risk && s.risk.circuitLeftMinutes) || Math.max(1, Math.round((new Date(hb.circuitUntil).getTime() - Date.now()) / 60000));
       $('run-sub').textContent = `🛑 风控熔断中 · 剩余 ${left} 分钟，到点自动恢复`;
       $('run-sub').className = 'text-xs text-rose-400 font-semibold';
@@ -307,6 +335,17 @@ function renderStatus(s) {
   $('engine').textContent = (d && d.engine) || 'playwright';
   $('btn-start').disabled = running;
   $('btn-stop').disabled = !running;
+  const isManual = running && (s.mode === 'manual' || ['paused', 'standby', 'manual'].includes(s.heartbeat && s.heartbeat.phase));
+  const cd = s.cooldown || {};
+  const cdWait = Math.max(0, Number(cd.waitMs) || 0);
+  $('btn-scan').disabled = cdWait > 0; // 冷却未到：前端禁用 + 后端也会拒绝（双保险）
+  $('btn-scan').title = cdWait > 0
+    ? `手动扫描冷却中：还需约 ${cd.waitMinutes} 分钟（可在全局设置调整）`
+    : '手动扫描一轮：受冷却时间限制，未到时间禁止运行';
+  $('btn-scan').textContent = cdWait > 0 ? `🔄 冷却 ${cd.waitMinutes} 分钟` : '🔄 立即扫描';
+  $('btn-pause').disabled = !running;
+  $('btn-pause').textContent = isManual ? '▶ 开启自动' : '⏸ 暂停自动';
+  $('btn-pause').onclick = isManual ? () => apiControl('resume') : () => apiControl('pause');
 
   // 自启开关
   if (s.autostart) {
@@ -484,9 +523,32 @@ function renderItems(items, st) {
       </div>
       <div class="flex items-center justify-between pt-1 text-[11px] text-slate-500">
         <span class="truncate">${esc(it.nickname || '')}${it.sameItems != null ? ' · 在售 ' + it.sameItems + ' 件' : ''}</span>
-        ${it.url ? `<a href="${esc(it.url)}" target="_blank" class="shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">打开商品 ↗</a>` : ''}
+        <div class="shrink-0 flex items-center gap-1">
+          <button data-bl="item" data-val="${esc(it.itemId)}" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300" title="我看过了，不符合我的要求：这个商品之后不再推送（卖家不受影响）">👎 不符合</button>
+          ${it.nickname ? `<button data-bl="seller" data-val="${esc(it.nickname)}" class="px-2 py-1 rounded-lg bg-rose-900/40 hover:bg-rose-800/60 text-rose-300" title="营销号/贩子：TA 的所有商品直接拦截">🚫 拉黑卖家</button>` : ''}
+          ${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">打开商品 ↗</a>` : ''}
+        </div>
       </div>
     </div>`).join('');
+}
+
+// 拉黑按钮事件委托：远端数据（itemId/卖家昵称）不进内联 onclick，杜绝 XSS（2026-11-23 审查 P0-1）
+document.getElementById('items').addEventListener('click', e => {
+  const b = e.target.closest('button[data-bl]');
+  if (b) blacklist(b.dataset.bl, b.dataset.val);
+});
+
+async function blacklist(type, value) {
+  const label = type === 'seller'
+    ? `拉黑卖家「${value}」？TA 名下的所有商品之后直接拦截`
+    : `标记为「不符合要求」？这个商品之后不再推送（卖家不受影响）`;
+  if (!confirm(label)) return;
+  const r = await fetch('/api/blacklist', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type, value }),
+  });
+  const j = await r.json();
+  toast(j.msg || (j.ok ? '已记录' : '操作失败'), j.ok ? 'ok' : 'error');
 }
 
 function renderTrend(rounds) {
@@ -540,6 +602,9 @@ async function loadConfig() {
   $('g-interval').value = g.intervalMinutes;
   $('g-mininterval').value = g.minIntervalMinutes;
   $('g-minprice').value = g.minPrice;
+  $('g-historydays').value = g.historyDays ?? 3;
+  $('g-autoscan').checked = g.autoScanOnStart === true;
+  $('g-manualcd').value = g.manualCooldownMinutes ?? 5;
   $('g-exc').value = wordsToText(g.excludeKeywords);
   $('g-fake').value = wordsToText(g.fakeGoodsBlacklist);
   $('g-sellercheck').checked = !!CFG.sellerCheck.enabled;
@@ -630,6 +695,9 @@ async function saveConfig() {
       intervalMinutes: $('g-interval').value,
       minIntervalMinutes: $('g-mininterval').value,
       minPrice: $('g-minprice').value,
+      historyDays: $('g-historydays').value,
+      autoScanOnStart: $('g-autoscan').checked,
+      manualCooldownMinutes: $('g-manualcd').value,
       excludeKeywords: $('g-exc').value,
       fakeGoodsBlacklist: $('g-fake').value,
     },

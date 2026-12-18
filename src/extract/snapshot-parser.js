@@ -35,13 +35,39 @@ function parseSnapshot(snap, cfg, meta) {
 
 /* ================= 模式B：通用 "text ||| href" 文本行 ================= */
 
+/** 统计正则捕获组数量（0=无捕获组；-1=正则本身非法） */
+function groupCount(pattern) {
+  try {
+    const m = new RegExp(pattern + '|').exec('');
+    return m ? m.length - 1 : 0;
+  } catch (_) { return -1; }
+}
+
+/**
+ * 编译用户自定义正则（config.extract.*）：非法正则或缺少必需捕获组时回退默认值并告警，
+ * 防止"改坏一个字符 → 整条兜底管线静默归零"（2026-11-23 审查 P1-8）
+ */
+function compileRe(pattern, flags, fallbackPattern, name, minGroups) {
+  const invalid = groupCount(pattern) < (minGroups || 0);
+  if (invalid) {
+    console.warn(`[extract] 自定义 ${name} 正则无效或缺少捕获组（${name} 至少需要 ${minGroups} 个捕获组），已回退默认值 —— 请检查 config.extract`);
+    return new RegExp(fallbackPattern, flags);
+  }
+  try {
+    return new RegExp(pattern, flags);
+  } catch (e) {
+    console.warn(`[extract] 自定义 ${name} 正则编译失败（${String(e.message || e).slice(0, 60)}），已回退默认值`);
+    return new RegExp(fallbackPattern, flags);
+  }
+}
+
 function parseGenericSnapshot(text, ex, meta) {
   const items = [];
   const seenIds = new Set();
-  const urlRe = new RegExp(ex.urlRegex, 'g');
-  const idRe = new RegExp(ex.itemIdRegex);
-  const priceRe = new RegExp(ex.priceRegex);
-  const priceGlobalRe = new RegExp(ex.priceRegex, 'g');
+  const urlRe = compileRe(ex.urlRegex, 'g', EXTRACT_DEFAULTS.urlRegex, 'urlRegex', 0);
+  const idRe = compileRe(ex.itemIdRegex, '', EXTRACT_DEFAULTS.itemIdRegex, 'itemIdRegex', 1);
+  const priceRe = compileRe(ex.priceRegex, '', EXTRACT_DEFAULTS.priceRegex, 'priceRegex', 1);
+  const priceGlobalRe = compileRe(ex.priceRegex, 'g', EXTRACT_DEFAULTS.priceRegex, 'priceRegex', 1);
   const noise = ex.titleNoiseWords || [];
   const W = ex.blockWindowSize;
 

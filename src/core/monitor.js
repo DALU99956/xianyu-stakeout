@@ -46,6 +46,14 @@ function writeAlerts(alerts) {
 
 const isRiskReason = r => /滑块|验证码|安全验证|风控/.test(r || '');
 
+/** 看板拉黑名单（data/blacklist.json）：itemIds=商品ID，sellers=卖家昵称。控制台一键拉黑写入 */
+function loadBlacklist() {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'blacklist.json'), 'utf8'));
+    return { itemIds: (j.itemIds || []).map(String), sellers: j.sellers || [] };
+  } catch (_) { return { itemIds: [], sellers: [] }; }
+}
+
 /**
  * 第五级漏斗：商品描述级过滤（优惠券引流 / 回收商）
  * 数据源：mtop API 拦截时从 exContent.title 一并带出的 description + sellerNick，
@@ -82,6 +90,7 @@ async function reviewSeller(adapter, item, task, cfg) {
       return res;
     }
     await adapter.goto(info.sellerUrl);
+    if (adapter.waitForData) await adapter.waitForData(null, 8000); // 等 DOM 商品链接出现（最多 8 秒）
     let snap = await adapter.snapshotText();
     let onSale = parseSnapshot(snap.text, cfg, {}) || [];
     if (onSale.length === 0) {
@@ -137,7 +146,7 @@ async function runRound(adapter, taskIds) {
 
   const roundAlerts = []; // 本轮告警（风控/登录墙），收轮时写入 data/alerts.json 供看板展示
 
-  const stats = { pages: 0, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0, filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredSpecInc: 0, filteredSpecExc: 0, filteredFake: 0, sources: {} };
+  const stats = { pages: 0, fetched: 0, hits: 0, hitsPersonal: 0, errors: 0, filteredPrice: 0, filteredKeyword: 0, filteredSpec: 0, filteredSpecInc: 0, filteredSpecExc: 0, filteredFake: 0, filteredBlacklist: 0, sources: {} };
   let resultsProveLoggedIn = false; // 本轮抓到相关商品 → 开轮时的"登录墙"判定属误报，收轮时撤销
 
   // 1. 登录态/风控检查（打开首页 → 关键词判定）
@@ -160,22 +169,39 @@ async function runRound(adapter, taskIds) {
       return stats;
     }
 
-    log.e(`⚠️⚠️⚠️  需要人工介入（【登录失效】请前往浏览器重新扫码）`);
-    log.e(`⚠️ 原因: ${state.reason}`);
-    await desktop.toast('闲鱼盯梢：需要人工介入', [state.reason, '请在浏览器窗口完成扫码登录'], cfg.notify);
-    roundAlerts.push({ type: kind, reason: state.reason, at: new Date().toISOString() });
-    const headless = !!(cfg.engine && cfg.engine.headless);
-    const recovered = headless ? false : await waitForLogin(adapter);
-    if (!recovered) {
-      writeAlerts(roundAlerts);
-      try { await generateReport(ROOT, cfg, null, []); } catch (_) {}
-      log.w('登录态未恢复，本轮结束（exit 2）');
-      process.exitCode = 2;
-      return stats;
+    // 读不到页面文本 ≠ 登录失效：多为首页加载慢。刷新重试一次再下结论（2026-11-16 修订）
+    if (String(state.reason || '').includes('无法读取页面文本')) {
+      log.w('页面文本读取失败，疑似加载慢：5 秒后刷新首页重试一次');
+      await sleep(5000);
+      try { await adapter.gotoHome(); } catch (_) { /* 重试失败走原有告警流程 */ }
+      const retry = await adapter.checkLoginState();
+      if (retry.ok) {
+        log.i('重试后页面正常，判定为网络抖动，不告警');
+        state.ok = true;
+      }
+    }
+
+    if (!state.ok) {
+      log.e(`⚠️⚠️⚠️  需要人工介入（【登录失效】请前往浏览器重新扫码）`);
+      log.e(`⚠️ 原因: ${state.reason}`);
+      await desktop.toast('闲鱼盯梢：需要人工介入', [state.reason, '请在浏览器窗口完成扫码登录'], cfg.notify);
+      roundAlerts.push({ type: kind, reason: state.reason, at: new Date().toISOString() });
+      const headless = !!(cfg.engine && cfg.engine.headless);
+      const recovered = headless ? false : await waitForLogin(adapter);
+      if (!recovered) {
+        writeAlerts(roundAlerts);
+        try { await generateReport(ROOT, cfg, null, []); } catch (_) {}
+        log.w('登录态未恢复，本轮结束（exitReason=login）');
+        // 不再直接烙 process.exitCode——watch 模式下那会污染整个调度器进程的退出码
+        stats.exitReason = 'login';
+        return stats;
+      }
     }
   }
 
-  const seen = dedupe.loadSeen(ROOT);
+  const seen = dedupe.loadSeen(ROOT, log);
+  const blacklist = loadBlacklist();
+  const blItemIds = new Set(blacklist.itemIds);
   const keywordTasks = cfg.tasks.filter(t => t.enabled && t.type === 'keyword')
     .filter(t => !taskIds || taskIds.includes(t.id));
 
@@ -243,20 +269,30 @@ async function runRound(adapter, taskIds) {
         log.i(`kw=${kw} page=${page} 提取来源=${source} 商品=${items.length}`);
 
         const before = items.length;
-        const deduped = items.filter(it => !scannedIds.has(it.itemId));
+        let deduped = items.filter(it => !scannedIds.has(it.itemId));
         deduped.forEach(it => scannedIds.add(it.itemId));
+        // 看板拉黑：用户在控制台手动拉黑的商品直接丢弃（先存原始数，防止下方翻页失效误判）
+        const rawCount = deduped.length;
+        if (blItemIds.size) {
+          const blBefore = deduped.length;
+          deduped = deduped.filter(it => !blItemIds.has(String(it.itemId)));
+          if (deduped.length < blBefore) {
+            stats.filteredBlacklist += blBefore - deduped.length;
+            log.i(`kw=${kw} page=${page} 🚫 看板拉黑拦截 ${blBefore - deduped.length} 个（你手动拉黑的商品）`);
+          }
+        }
         stats.pages += 1;
         stats.fetched += deduped.length;
 
-        // 翻页失效信号：点击下一页后内容完全没变
-        if (page > 1 && before > 0 && deduped.length === 0) {
+        // 翻页失效信号：点击下一页后内容完全没变（按拉黑前的原始数判断）
+        if (page > 1 && before > 0 && rawCount > 0 && deduped.length === 0) {
           log.w(`kw=${kw} 第 ${page} 页与之前内容重复，分页可能失效，停止本关键词`);
           break;
         }
         log.i(`kw=${kw} page=${page} 新商品 ${deduped.length} 个`);
 
-        // 风控信号：连续多页 0 商品 → 可能滑块/改版/登录失效
-        if (deduped.length === 0 && page >= (cfg.risk.zeroItemsThreshold || 2)) {
+        // 风控信号：连续多页 0 商品 → 可能滑块/改版/登录失效（原始数为 0 才算，排除整页被拉黑的情况）
+        if (rawCount === 0 && deduped.length === 0 && page >= (cfg.risk.zeroItemsThreshold || 2)) {
           const reason = `「${kw}」连续 ${page} 页 0 商品，疑似风控或页面改版，请人工检查`;
           log.e(`⚠️⚠️⚠️  风控告警: ${reason}`);
           roundAlerts.push({ type: 'risk', reason, at: new Date().toISOString() });
@@ -366,7 +402,13 @@ async function runRound(adapter, taskIds) {
           // 同一轮里多个任务共享审查结果，不重复访问卖家主页
           let verdict = verdictCache.get(cand.itemId);
           if (!verdict) {
-            verdict = await reviewSeller(adapter, cand, task, cfg);
+            const nick = cand.sellerNick || '';
+            if (nick && blacklist.sellers.includes(nick)) {
+              // 卖家被拉黑：不访问主页，直接判定商家（零额外访问）
+              verdict = { type: 'merchant', nickname: nick, reason: `卖家「${nick}」在看板拉黑名单` };
+            } else {
+              verdict = await reviewSeller(adapter, cand, task, cfg);
+            }
             verdictCache.set(cand.itemId, verdict);
           }
           cand.seller = verdict;
@@ -375,7 +417,7 @@ async function runRound(adapter, taskIds) {
           } else {
             log.i(`PASS ${cand.itemId} ¥${cand.price} 判定=${verdict.type === 'personal' ? '个人' : '未确认'}（${verdict.reason}）`);
             popItems.push(cand);
-            stats.hitsPersonal += 1;
+            if (verdict.type === 'personal') stats.hitsPersonal += 1; // 口径修正：未确认不再计入"个人"
           }
         }
         // 最便宜的个人卖家：页面停在 ta 的商品详情页，方便用户立刻接管聊单
@@ -402,8 +444,17 @@ async function runRound(adapter, taskIds) {
           sc.enabled ? `发现个人闲置！【${tag}】${sorted.length} 个` : `闲鱼盯梢：【${tag}】有 ${sorted.length} 个新品`,
           body, cfg.notify, launchUrl
         );
-        if (!r.ok) log.e(`桌面通知发送失败(${r.via}): ${r.error}`);
-        else log.i(`桌面通知已发送 via ${r.via}（任务=${task.id}${sc.enabled ? '，点击弹窗可直达最便宜商品' : ''}）`);
+        if (!r.ok) {
+          log.e(`桌面通知发送失败(${r.via}): ${r.error}`);
+          // 通知是最终出口，失败必须让用户在看板看见（2026-11-23 审查 P1-12）
+          roundAlerts.push({
+            type: 'notify',
+            reason: `桌面通知发送失败（${r.via}）：${String(r.error || '').slice(0, 100)}——盯梢在运行，但你可能收不到弹窗，请检查系统通知设置`,
+            at: new Date().toISOString(),
+          });
+        } else {
+          log.i(`桌面通知已发送 via ${r.via}（任务=${task.id}${sc.enabled ? '，点击弹窗可直达最便宜商品' : ''}）`);
+        }
       }
 
       // 全部新品标记已处理（卖家类型入档：贩子下轮不再重复审查）
@@ -435,7 +486,7 @@ async function runRound(adapter, taskIds) {
 
   dedupe.saveSeen(ROOT, seen);
   const srcSummary = Object.entries(stats.sources).map(([s, n]) => `${s}×${n}`).join(' ');
-  log.i(`=========== 收轮 pages=${stats.pages} fetched=${stats.fetched} hit=${stats.hits} 个人=${stats.hitsPersonal} 滤低价=${stats.filteredPrice} 滤排除词=${stats.filteredKeyword} 🚫滤优惠券/回收=${stats.filteredFake} 规格拦截=${stats.filteredSpec}（缺必含=${stats.filteredSpecInc} 命中排除=${stats.filteredSpecExc}）err=${stats.errors} 来源[${srcSummary}] ===========`);
+  log.i(`=========== 收轮 pages=${stats.pages} fetched=${stats.fetched} hit=${stats.hits} 个人=${stats.hitsPersonal} 滤低价=${stats.filteredPrice} 滤排除词=${stats.filteredKeyword} 🚫滤优惠券/回收=${stats.filteredFake} 看板拉黑=${stats.filteredBlacklist} 规格拦截=${stats.filteredSpec}（缺必含=${stats.filteredSpecInc} 命中排除=${stats.filteredSpecExc}）err=${stats.errors} 来源[${srcSummary}] ===========`);
 
   // 告警落盘（干净轮次覆盖为空数组 → 自动清除旧告警）+ 看板更新（失败不影响主流程）
   if (resultsProveLoggedIn) {
@@ -460,18 +511,43 @@ async function runRound(adapter, taskIds) {
   return stats;
 }
 
-/** 单轮入口：创建引擎 → 跑一轮 → 关闭。返回本轮 stats（scheduler / cli 复用）
+/** 会话保活缓存（engine.sessionKeepAlive=true 时跨轮复用浏览器，避免每轮开关窗口） */
+let _keepAliveAdapter = null;
+let _keepAliveFlag = false; // 仅 watch 模式开启；单轮模式（npm start）跑完必须关浏览器退出
+
+/** watch 模式开关（scheduler 启动时调用） */
+function setKeepAlive(on) { _keepAliveFlag = !!on; }
+
+/** 关闭保活会话（调度器退出时调用，防止孤儿浏览器进程） */
+async function shutdown() {
+  _keepAliveFlag = false;
+  if (_keepAliveAdapter) {
+    await _keepAliveAdapter.close().catch(() => {});
+    _keepAliveAdapter = null;
+  }
+}
+
+/** 单轮入口：创建引擎 → 跑一轮 → 按配置关闭/保活。返回本轮 stats（scheduler / cli 复用）
  *  @param {string[]} [taskIds] 仅扫描指定任务（不传=全部启用任务）；调度器按任务独立间隔分流时使用 */
 async function runOnce(taskIds) {
   const engineName = (cfg.engine && cfg.engine.name) || 'playwright';
   const scope = taskIds ? `，任务范围=[${taskIds.join(',')}]` : '';
   log.i(`================ 闲鱼盯梢 开轮（engine=${engineName}${scope}）================`);
-  const adapter = await createEngine(cfg, log);
+  const keepAlive = _keepAliveFlag && !!(cfg.engine && cfg.engine.sessionKeepAlive);
+  let adapter;
+  if (keepAlive && _keepAliveAdapter && !_keepAliveAdapter._closed && _keepAliveAdapter.ctx) {
+    adapter = _keepAliveAdapter;
+  } else {
+    adapter = await createEngine(cfg, log);
+    if (keepAlive) _keepAliveAdapter = adapter;
+  }
   try {
     return await runRound(adapter, taskIds);
   } finally {
-    await adapter.close().catch(() => {});
-    log.i('浏览器会话已关闭');
+    if (!keepAlive) {
+      await adapter.close().catch(() => {});
+      log.i('浏览器会话已关闭');
+    }
   }
 }
 
@@ -479,7 +555,10 @@ async function runOnce(taskIds) {
 // 被 import（scheduler.js / bin/cli.js）时不自动执行
 const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isDirectRun) {
-  runOnce().catch(e => {
+  runOnce().then(stats => {
+    // 单轮模式才用退出码表达"需要人工登录"；watch 模式由 scheduler 接管，不设退出码
+    if (stats && stats.exitReason === 'login') process.exitCode = 2;
+  }).catch(e => {
     log.e('本轮运行 fatal', e);
     if (cfg.global.toastOnError) {
       desktop.toast('闲鱼盯梢：运行错误', [String((e && e.message) || e).slice(0, 160)], cfg.notify).catch(() => {});
@@ -488,4 +567,4 @@ if (isDirectRun) {
   });
 }
 
-export { runOnce };
+export { runOnce, shutdown, setKeepAlive };

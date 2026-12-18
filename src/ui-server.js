@@ -17,12 +17,24 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { cooldownInfo } from './core/scan-clock.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const HOST = '127.0.0.1';
 const BASE_PORT = parseInt(process.env.UI_PORT || '3000', 10);
+let boundPort = BASE_PORT; // 实际绑定端口（tryListen 成功后更新）
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 const LOCK_FILE = path.join(ROOT, 'data', 'watch.lock');
+const CONTROL_FILE = path.join(ROOT, 'data', 'control.json');
+const BLACKLIST_FILE = path.join(ROOT, 'data', 'blacklist.json');
+const STOP_FLAG_FILE = path.join(ROOT, 'data', 'watch.stop');
+
+function readBlacklist() {
+  try {
+    const j = JSON.parse(fs.readFileSync(BLACKLIST_FILE, 'utf8'));
+    return { itemIds: j.itemIds || [], sellers: j.sellers || [] };
+  } catch (_) { return { itemIds: [], sellers: [] }; }
+}
 const LOG_DIR = path.join(ROOT, 'logs');
 const DASHBOARD_FILE = path.join(ROOT, 'data', 'status.html');
 const STATUS_JSON = path.join(ROOT, 'data', 'status.json');
@@ -127,6 +139,9 @@ const DEFAULTS = {
     randomDelayMs: [2000, 4000], keywordDelayMs: [5000, 9000], intervalJitter: 0.15,
     maxPages: 3, toastOnError: true, pageSettleMs: 2500,
     minPrice: 10,
+    historyDays: 3, // 看板记录保留天数（仅影响显示；去重档案固定 30 天防重复推送）
+    autoScanOnStart: false, // 启动后待机不自动扫，等用户点「立即扫描」才开始挂机
+    manualCooldownMinutes: 5, // 手动扫描冷却：没到时间禁止再跑，防手滑连点触发风控
     excludeKeywords: ['租赁', '出租', '租借', '起拍', '租用'],
     fakeGoodsBlacklist: [
       '不需要拍下', '无需拍下', '不用拍下', '不要直接拍', '直接拍不发', '非代购',
@@ -206,6 +221,9 @@ function normalizeConfig(input) {
   cfg.global.intervalMinutes = clampInt(g.intervalMinutes, 5, 720, cfg.global.intervalMinutes);
   cfg.global.minIntervalMinutes = clampInt(g.minIntervalMinutes, 1, 720, cfg.global.minIntervalMinutes);
   cfg.global.minPrice = clampInt(g.minPrice, 0, 1000000, cfg.global.minPrice);
+  cfg.global.historyDays = clampInt(g.historyDays, 1, 365, cfg.global.historyDays ?? 3);
+  if (g.autoScanOnStart != null) cfg.global.autoScanOnStart = g.autoScanOnStart === true || g.autoScanOnStart === 'true';
+  cfg.global.manualCooldownMinutes = clampInt(g.manualCooldownMinutes, 1, 60, cfg.global.manualCooldownMinutes ?? 5);
   if (Array.isArray(g.excludeKeywords)) cfg.global.excludeKeywords = g.excludeKeywords.map(String).filter(Boolean);
   if (Array.isArray(g.fakeGoodsBlacklist)) cfg.global.fakeGoodsBlacklist = g.fakeGoodsBlacklist.map(String).filter(Boolean);
   if (input.sellerCheck && typeof input.sellerCheck.enabled === 'boolean') {
@@ -261,6 +279,7 @@ function startMonitor() {
   const st = monitorState();
   if (st.running) return { ok: false, msg: `监控已在运行（PID ${st.pid}），无需重复启动` };
   try { fs.rmSync(LOCK_FILE, { force: true }); } catch (_) {} // 清陈旧锁
+  try { fs.rmSync(STOP_FLAG_FILE, { force: true }); } catch (_) {} // 清停止标志（看门狗据此决定是否重启）
   if (!fs.existsSync(CONFIG_FILE)) return { ok: false, msg: '还没有配置文件，请先在页面下方添加任务并保存' };
   const cfg = readConfig();
   if (!cfg.tasks.some(t => t.enabled)) return { ok: false, msg: '没有启用中的任务，请先添加任务并保存' };
@@ -269,11 +288,16 @@ function startMonitor() {
     cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true,
   });
   child.unref(); // 本服务退出不影响监控进程
-  return { ok: true, pid: child.pid, msg: '监控已启动（首次启动会弹出浏览器，若提示登录请扫码）' };
+  const msg = cfg.global.autoScanOnStart === true
+    ? '监控已启动（自动模式：首轮立即扫描）'
+    : '监控已启动（手动模式待机：不打开浏览器、不扫描，点「立即扫描」才干活）';
+  return { ok: true, pid: child.pid, msg };
 }
 
 async function stopMonitor() {
   const st = monitorState();
+  // 写停止标志：桌面看门狗（vbs）看到进程退出 + 此标志存在 → 不再重启
+  try { fs.writeFileSync(STOP_FLAG_FILE, new Date().toISOString()); } catch (_) {}
   if (!st.running) {
     try { fs.rmSync(LOCK_FILE, { force: true }); } catch (_) {}
     return { ok: false, msg: '监控未在运行' };
@@ -345,6 +369,30 @@ function readBody(req, limit = 1024 * 1024) {
 async function handler(req, res) {
   const u = new URL(req.url, `http://${HOST}`);
   const p = u.pathname;
+  // CSRF 防护（2026-11-23 审查 P1-13）：写操作若带 Origin 头，必须是同源
+  // （浏览器跨站 POST 必带 Origin；curl/脚本等非浏览器请求无 Origin，放行）
+  // 同源判定：Origin 的 host 与请求自身 Host 头一致即放行；本机回环地址族
+  // （localhost / 127.0.0.1 / [::1]，同端口）互相视为同源，杜绝"换了个地址打开
+  // 控制台就被拦"的误伤；其余一律 403
+  if (req.method === 'POST' && p.startsWith('/api/')) {
+    const origin = req.headers.origin;
+    if (origin) {
+      let ok = false;
+      try {
+        const o = new URL(origin);
+        const host = String(req.headers.host || '').toLowerCase();
+        const same = o.host.toLowerCase() === host;
+        const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\]):(\d+)$/;
+        const mO = o.host.toLowerCase().match(LOOPBACK);
+        const mH = host.match(LOOPBACK);
+        const loopbackSame = mO && mH && mO[2] === mH[2];
+        ok = same || loopbackSame;
+      } catch (_) { /* 非法 Origin 视为跨源 */ }
+      if (!ok) {
+        return sendJson(res, 403, { ok: false, msg: '跨源请求已拒绝（CSRF 防护）' });
+      }
+    }
+  }
   try {
     if (req.method === 'GET' && p === '/') return sendFile(res, UI_TEMPLATE, 'text/html');
     if (req.method === 'GET' && p === '/dashboard') {
@@ -383,6 +431,9 @@ async function handler(req, res) {
         dashboardReady: fs.existsSync(DASHBOARD_FILE),
         autostart: autostartState(),
         heartbeat: st.running ? heartbeat : null,
+        cooldown: cooldownInfo(ROOT, cfg),
+        mode: heartbeat && heartbeat.mode ? heartbeat.mode : (cfg.global.autoScanOnStart === true ? 'auto' : 'manual'),
+        settings: { intervalMinutes: cfg.global.intervalMinutes, manualCooldownMinutes: cfg.global.manualCooldownMinutes },
         risk: liveRisk,
         dash: dash ? {
           generatedAt: dash.generatedAt,
@@ -421,14 +472,77 @@ async function handler(req, res) {
       const cfg = normalizeConfig(body);
       atomicWrite(CONFIG_FILE, JSON.stringify(cfg, null, 2));
       const st = monitorState();
-      return sendJson(res, 200, {
-        ok: true, msg: '配置已保存',
-        warn: st.running ? '监控正在运行：正在跑的这轮仍用旧配置，请点「停止挂机」再「启动挂机」以应用新配置' : null,
-      });
+      if (st.running) {
+        // 自动重启：写控制指令 → 调度器优雅退出 → 看门狗几秒内用新配置拉起。
+        // 若没有看门狗（控制台直接拉起的监控），10 秒后兜底自动重启。
+        atomicWrite(CONTROL_FILE, JSON.stringify({ action: 'restart', seq: Date.now(), at: new Date().toISOString() }));
+        setTimeout(() => {
+          if (!monitorState().running) { try { startMonitor(); } catch (_) {} }
+        }, 10000).unref();
+        return sendJson(res, 200, { ok: true, msg: '配置已保存，监控正在自动重启以应用新配置（约 5–10 秒，页面数据稍后自动刷新）' });
+      }
+      return sendJson(res, 200, { ok: true, msg: '配置已保存' });
     }
+
+    // 看板拉黑：商品 / 卖家（营销号、引流、不符合要求的直接进黑名单，之后永不推送）
+    if (req.method === 'POST' && p === '/api/blacklist') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const type = body.type === 'seller' ? 'sellers' : 'itemIds';
+      const value = String(body.value || '').trim();
+      if (!value) return sendJson(res, 200, { ok: false, msg: '缺少拉黑内容（itemId 或卖家昵称）' });
+      const bl = readBlacklist();
+      if (!bl[type].includes(value)) bl[type].push(value);
+      bl.updatedAt = new Date().toISOString();
+      atomicWrite(BLACKLIST_FILE, JSON.stringify(bl, null, 2));
+      // 立即重新生成看板：历史记录里的被拉黑商品马上消失（否则看起来"没生效"）
+      try {
+        const { generateReportStandalone } = await import('./report.js');
+        await generateReportStandalone();
+      } catch (_) { /* 看板刷新失败不影响拉黑本身 */ }
+      const msg = type === 'sellers'
+        ? `已拉黑卖家「${value}」：TA 的所有商品之后直接拦截，不再推送（看板已刷新）`
+        : `已标记为不符合要求：这个商品之后不再推送（卖家不受影响，看板已刷新）`;
+      return sendJson(res, 200, { ok: true, msg, blacklist: bl });
+    }
+    if (req.method === 'GET' && p === '/api/blacklist') return sendJson(res, 200, readBlacklist());
 
     if (req.method === 'POST' && p === '/api/start') return sendJson(res, 200, startMonitor());
     if (req.method === 'POST' && p === '/api/stop') return sendJson(res, 200, await stopMonitor());
+
+    // 实时控制：pause（切手动模式）/ resume（切自动模式）/ scanNow（手动扫，受冷却限制）
+    if (req.method === 'POST' && p === '/api/control') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const action = String(body.action || '');
+      if (!['pause', 'resume', 'scanNow'].includes(action)) {
+        return sendJson(res, 200, { ok: false, msg: '未知指令：' + action });
+      }
+      const cfgNow = readConfig();
+      if (action === 'scanNow') {
+        // 控制台先挡一道：冷却未到直接拒绝，不等调度器（双保险，调度器里也有同样判定）
+        const cd = cooldownInfo(ROOT, cfgNow);
+        if (!cd.ok) {
+          return sendJson(res, 200, {
+            ok: false,
+            msg: `手动扫描冷却中：还需约 ${cd.waitMinutes} 分钟（冷却 ${cd.cooldownMinutes} 分钟，可在全局设置调整）`,
+            cooldown: cd,
+          });
+        }
+      }
+      const st = monitorState();
+      if (!st.running) {
+        if (action === 'scanNow') {
+          // 没在运行：先写指令再启动——调度器启动时会保留 scanNow 并在首轮立即消费
+          atomicWrite(CONTROL_FILE, JSON.stringify({ action, seq: Date.now(), at: new Date().toISOString() }));
+          const s = startMonitor();
+          return sendJson(res, 200, { ...s, msg: s.ok ? '监控已启动，正在立即扫描第一轮' : s.msg });
+        }
+        return sendJson(res, 200, { ok: false, msg: '监控未在运行，无需暂停/继续' });
+      }
+      // 单实例锁 = 真相源：锁里的 PID 就是调度器，控制文件由它消费
+      atomicWrite(CONTROL_FILE, JSON.stringify({ action, seq: Date.now(), at: new Date().toISOString() }));
+      const msg = { pause: '已切到手动模式：自动扫描暂停，点「立即扫描」才跑', resume: '已切到自动模式：按设定间隔自动扫描', scanNow: '已发送手动扫描指令，本轮马上开始' }[action];
+      return sendJson(res, 200, { ok: true, msg });
+    }
 
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('404');
@@ -463,6 +577,7 @@ function tryListen(port, left) {
     }
   });
   server.listen(port, HOST, () => {
+    boundPort = port; // 记录实际绑定端口，供 Origin 同源校验使用
     console.log(`[ui] 闲鱼盯梢控制台已就绪: http://${HOST}:${port}`);
   });
 }

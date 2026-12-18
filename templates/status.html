@@ -90,7 +90,7 @@ const sellerBadge = t => {
 };
 
 const fmtTime = iso => { try { return new Date(iso).toLocaleString('zh-CN', { hour12: false }); } catch { return iso || ''; } };
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function statCard(label, value, accent) {
   return `<div class="rounded-xl border border-slate-800/80 bg-[#0f1621] p-4">
@@ -127,11 +127,36 @@ function itemCard(it, highlight) {
     </div>
     <p class="text-sm text-slate-300 line-clamp-2 leading-snug" title="${esc(it.title)}">${esc(it.title)}</p>
     ${nick}
-    <div class="mt-auto pt-1 flex items-center justify-between">
+    <div class="mt-auto pt-1 flex items-center justify-between gap-1">
       <span class="text-[11px] text-slate-600">${esc(it.tag || '')} · ${fmtTime(it.at)}</span>
-      ${it.url ? `<a href="${esc(it.url)}" target="_blank" class="text-xs text-sky-400 hover:text-sky-300">直达 ↗</a>` : ''}
+      <div class="flex items-center gap-1">
+        ${it.itemId ? `<button data-bl="item" data-val="${esc(it.itemId)}" class="text-[11px] px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300" title="我看过了，不符合要求：之后不再推送（卖家不受影响）">👎</button>` : ''}
+        ${it.nickname ? `<button data-bl="seller" data-val="${esc(it.nickname)}" class="text-[11px] px-1.5 py-1 rounded bg-rose-900/40 hover:bg-rose-800/60 text-rose-300" title="营销号/贩子：TA 的所有商品直接拦截">🚫卖家</button>` : ''}
+        ${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener" class="text-xs text-sky-400 hover:text-sky-300">直达 ↗</a>` : ''}
+      </div>
     </div>
   </div>`;
+}
+
+// 看板拉黑（经本页服务的控制台 API；file:// 直接打开时控制台未运行会失败并提示）
+// 按钮走事件委托：远端数据（itemId/卖家昵称）不进内联 onclick，杜绝 XSS（2026-11-23 审查 P0-1）
+async function bl(type, value) {
+  try {
+    const r = await fetch('/api/blacklist', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type, value }),
+    });
+    const j = await r.json();
+    alert(j.msg || (j.ok ? '已拉黑' : '操作失败'));
+  } catch (_) {
+    alert('控制台未运行（localhost:3000），无法拉黑。请先双击桌面「闲鱼盯梢」启动器。');
+  }
+}
+for (const id of ['history', 'round-items']) {
+  document.getElementById(id).addEventListener('click', e => {
+    const b = e.target.closest('button[data-bl]');
+    if (b) bl(b.dataset.bl, b.dataset.val);
+  });
 }
 
 // ---- 渲染 ----

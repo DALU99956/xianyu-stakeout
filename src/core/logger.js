@@ -21,18 +21,32 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1
 const localStamp = (d = new Date()) =>
   `${localDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 
-/** 启动时清扫过期日志（YYYY-MM-DD.log[.N]） */
+/** 启动时清扫过期日志（YYYY-MM-DD.log[.N]）+ 子目录（shots/mtop-dump 等按文件 mtime，2026-11-23 审查 P1-10） */
 function sweepOldLogs(dir) {
+  const cutoff = Date.now() - RETENTION_DAYS * 86400000;
   try {
-    const cutoff = Date.now() - RETENTION_DAYS * 86400000;
     for (const f of fs.readdirSync(dir)) {
       const m = f.match(/^(\d{4}-\d{2}-\d{2})\.log/);
-      if (!m) continue;
-      if (new Date(`${m[1]}T00:00:00`).getTime() < cutoff) {
-        fs.rmSync(path.join(dir, f), { force: true });
+      if (m) {
+        if (new Date(`${m[1]}T00:00:00`).getTime() < cutoff) fs.rmSync(path.join(dir, f), { force: true });
+        continue;
       }
+      const full = path.join(dir, f);
+      const st = fs.statSync(full);
+      if (st.isDirectory()) sweepDirByMtime(full, cutoff); // shots / mtop-dump 等
     }
   } catch (_) { /* 清扫失败不影响运行 */ }
+}
+
+/** 按文件修改时间清扫目录（调试截图 / mtop 抓包 dump 等无日期命名的产物） */
+function sweepDirByMtime(dir, cutoff) {
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      const full = path.join(dir, f);
+      const st = fs.statSync(full);
+      if (st.isFile() && st.mtimeMs < cutoff) fs.rmSync(full, { force: true });
+    }
+  } catch (_) { /* 尽力清扫 */ }
 }
 
 /** 当前日志文件超 5MB → 重命名为 .N 序号切分 */
@@ -65,6 +79,14 @@ function makeLogger(root) {
     i: m => write('INFO ', m),
     w: m => write('WARN ', m),
     e: (m, e) => write('ERROR', m + (e ? ' :: ' + (e.stack || e.message || e) : '')),
+    /** 静默级别：只写日志文件，不上终端（用于预期内的降级等"正常但不完美"事件） */
+    q: m => {
+      const line = `[${localStamp()}] [QUIET] ${m}`;
+      try {
+        rotateIfOversize(dir, file);
+        fs.appendFileSync(file, line + '\n', 'utf8');
+      } catch (_) {}
+    },
     file,
   };
 }

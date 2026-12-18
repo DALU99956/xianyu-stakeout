@@ -5,7 +5,8 @@
     "channel": "chrome",
     "userDataDir": "user-data",
     "locale": "zh-CN",
-    "timezoneId": "Asia/Shanghai"
+    "timezoneId": "Asia/Shanghai",
+    "sessionKeepAlive": false
   },
   "global": {
     "intervalMinutes": 30,
@@ -52,7 +53,10 @@
       5000,
       9000
     ],
-    "intervalJitter": 0.15
+    "intervalJitter": 0.15,
+    "historyDays": 3,
+    "autoScanOnStart": false,
+    "manualCooldownMinutes": 5
   },
   "site": {
     "homeUrl": "https://www.goofish.com",

@@ -71,6 +71,19 @@ export class PlaywrightAdapter extends EngineBase {
   /* ============ 会话生命周期 ============ */
 
   async openSpace() {
+    // 会话保活：上一轮的浏览器还活着就直接复用（不重启 → 减少开关噪音 + 用户可全程观察窗口）
+    if (this.ctx && this.page && !this._closed) {
+      try {
+        await this.page.evaluate(() => 1); // 心跳探测：页面进程是否真的还活着
+        this.log.i('复用保活会话（浏览器未关闭，继续使用）');
+        return;
+      } catch (_) {
+        this.log.i('保活会话已失效（浏览器被关闭/崩溃），重新启动');
+        try { await this.ctx.close(); } catch (_) {}
+        this.ctx = null;
+        this.page = null;
+      }
+    }
     const chromium = await loadChromium(this.log);
     fs.mkdirSync(this.userDataDir, { recursive: true });
     const eng = this.cfg.engine || {};
@@ -100,12 +113,13 @@ export class PlaywrightAdapter extends EngineBase {
         );
         this.channelUsed = ch || 'bundled-chromium';
         if (ch !== this.channel) {
-          this.log.w(`通道 ${this.channel || '默认'} 不可用，已降级为 ${this.channelUsed}`);
+          // 预期内的降级（如本机未装 Chrome → Edge）：只记日志文件，不上终端吓人
+          this.log.q(`通道 ${this.channel || '默认'} 不可用，已降级为 ${this.channelUsed}`);
         }
         break;
       } catch (e) {
         lastErr = e;
-        this.log.w(`通道 ${ch || 'bundled-chromium'} 启动失败（${String(e.message || e).slice(0, 80)}），尝试下一个`);
+        this.log.q(`通道 ${ch || 'bundled-chromium'} 启动失败（${String(e.message || e).slice(0, 80)}），尝试下一个`);
       }
     }
     if (!this.ctx) {
@@ -187,6 +201,26 @@ export class PlaywrightAdapter extends EngineBase {
 
   /* ============ 数据提取（三级降级链） ============ */
 
+  /**
+   * 等待页面数据就绪（修复"加载中就被提取"竞态，2026-11-17 审查 P0）：
+   * 轮询直到 ①本次导航后有 mtop 响应到达 或 ②DOM 出现商品链接，最多 maxWaitMs。
+   * apiSince 传 null 表示只看 DOM（无 API 拦截场景）。提前命中立即返回。
+   * @returns {'api'|'dom'|'timeout'}
+   */
+  async waitForData(apiSince, maxWaitMs = 10000) {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      if (apiSince != null && this.apiCaptures.some(c => c.ts >= apiSince)) return 'api';
+      try {
+        const n = await this.page.evaluate(() =>
+          document.querySelectorAll('a[href*="item?id="], a[href*="item.htm?id="]').length);
+        if (n > 0) return 'dom';
+      } catch (_) { /* 页面跳转中，下一轮再探 */ }
+      await sleep(500);
+    }
+    return 'timeout';
+  }
+
   _fillUrl(item) {
     if (!item.url) {
       item.url = (this.cfg.site.itemUrlTemplate || 'https://www.goofish.com/item?id={itemId}')
@@ -213,6 +247,16 @@ export class PlaywrightAdapter extends EngineBase {
         await sleep(800);
       }
     } catch (_) {}
+
+    // ---- 数据就绪等待：SPA 异步渲染，固定延时在网络慢时不够（p1"加载中"被提取的根因） ----
+    const apiSince = apiCfg.enabled !== false ? (this._navTs || 0) : null;
+    const tWait = Date.now();
+    const ready = await this.waitForData(apiSince, 10000);
+    if (ready === 'timeout') {
+      this.log.w(`extract[${meta.kw || ''} p${meta.page}] 等待 10 秒后仍无数据（可能真为空页/加载极慢），按原流程兜底提取`);
+    } else if (Date.now() - tWait > 3000) {
+      this.log.i(`extract[${meta.kw || ''} p${meta.page}] 数据就绪等待 ${Date.now() - tWait}ms（${ready}）`);
+    }
 
     // ---- ① mtop API 拦截：只扫本次导航之后到达的响应 ----
     if (apiCfg.enabled !== false) {
@@ -288,8 +332,20 @@ export class PlaywrightAdapter extends EngineBase {
       const n = await this.page.evaluate(DISMISS_OVERLAYS);
       if (n > 0) this.log.i(`登录态检查：已关闭 ${n} 个登录/营销引导浮层`);
     } catch (_) { /* 关不掉继续按文本判断 */ }
-    const text = await this._bodyText();
-    if (!text) return { ok: false, reason: '无法读取页面文本（可能页面未加载或被拦截）' };
+    let text = await this._bodyText();
+    if (!text) {
+      // 网络慢/页面未加载完属常见情况（2026-11-16 18:41 误报的根源）：
+      // 先等 3 秒重读，仍为空再刷新一次重读，全部失败才判"读不到"。
+      await this.page.waitForTimeout(3000);
+      text = await this._bodyText();
+      if (!text) {
+        this.log.i('页面文本为空，可能加载中：刷新首页重试一次');
+        try { await this.page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 }); } catch (_) { /* 刷新失败继续判 */ }
+        await this.page.waitForTimeout(2000);
+        text = await this._bodyText();
+      }
+      if (!text) return { ok: false, reason: '无法读取页面文本（等待与刷新重试后仍为空）' };
+    }
     const wallHints = (this.cfg.login && this.cfg.login.wallTextHints) || [];
     const hit = wallHints.find(h => text.includes(h));
     if (hit) {
